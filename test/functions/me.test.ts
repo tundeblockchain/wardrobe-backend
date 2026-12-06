@@ -1778,6 +1778,237 @@ describe('me handler (WARDROBE-36)', () => {
       expect(bodyOf(result)).not.toHaveProperty('productId');
     });
 
+    describe('intro-offer trial (WARDROBE-295)', () => {
+      const TRIAL_END = '2026-12-08T00:00:00.000Z';
+      const PAID_END = '2027-01-08T00:00:00.000Z';
+
+      function mockEntitlementItems(items: DynamoItem[]) {
+        mockDynamoSend.mockImplementation(async (command: DynamoCommand) => {
+          if (
+            command._op === 'Query' &&
+            command.input.ExpressionAttributeValues?.[':sk'] === 'ENTITLEMENT'
+          ) {
+            return { Items: items };
+          }
+          if (command._op === 'Get') {
+            return {};
+          }
+          if (command._op === 'Query') {
+            return { Items: [] };
+          }
+          throw new Error(`unexpected Dynamo op ${command._op}`);
+        });
+      }
+
+      function trialRow(
+        store: 'APP_STORE' | 'PLAY_STORE',
+        overrides: Partial<DynamoItem> = {},
+      ): DynamoItem {
+        const source = store === 'APP_STORE' ? 'ios' : 'android';
+        return {
+          PK: `USER#${OWNER_ID}`,
+          SK: 'ENTITLEMENT#2026-12-01T00:00:00.000Z#evt_trial',
+          entityType: 'ENTITLEMENT',
+          userId: OWNER_ID,
+          tier: 'PREMIUM',
+          status: 'ACTIVE',
+          productId: 'premium_monthly',
+          store,
+          source,
+          period: 'MONTHLY',
+          expiresAt: TRIAL_END,
+          lastEventId: 'evt_trial',
+          createdAt: '2026-12-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+          ...overrides,
+        };
+      }
+
+      it.each([
+        ['App Store', 'APP_STORE' as const, 'ios' as const],
+        ['Play', 'PLAY_STORE' as const, 'android' as const],
+      ])(
+        'returns PREMIUM for an active %s trial with expiresAt at the trial end',
+        async (_label, store, source) => {
+          mockEntitlementItems([trialRow(store)]);
+
+          const result = asResult(
+            await handler(event({ path: '/me', method: 'GET' })),
+          );
+
+          expect(result.statusCode).toBe(200);
+          expect(bodyOf(result)).toEqual(
+            expect.objectContaining({
+              tier: 'PREMIUM',
+              status: 'ACTIVE',
+              store,
+              expiresAt: TRIAL_END,
+              features: {
+                unlimitedCatalog: true,
+                aiTryOn: true,
+                otherAi: true,
+              },
+              limits: null,
+              paidTier: {
+                tier: 'premium',
+                source,
+                expiresAt: TRIAL_END,
+              },
+            }),
+          );
+        },
+      );
+
+      it.each([
+        ['App Store', 'APP_STORE' as const, 'ios' as const],
+        ['Play', 'PLAY_STORE' as const, 'android' as const],
+      ])(
+        'returns PREMIUM for a converted %s trial with the paid period expiresAt',
+        async (_label, store, source) => {
+          mockEntitlementItems([
+            trialRow(store, {
+              SK: 'ENTITLEMENT#2026-12-08T00:00:00.000Z#evt_convert',
+              lastEventId: 'evt_convert',
+              expiresAt: PAID_END,
+              updatedAt: '2026-12-08T00:00:00.000Z',
+            }),
+          ]);
+
+          const result = asResult(
+            await handler(event({ path: '/me', method: 'GET' })),
+          );
+
+          expect(result.statusCode).toBe(200);
+          expect(bodyOf(result)).toEqual(
+            expect.objectContaining({
+              tier: 'PREMIUM',
+              status: 'ACTIVE',
+              store,
+              expiresAt: PAID_END,
+              paidTier: {
+                tier: 'premium',
+                source,
+                expiresAt: PAID_END,
+              },
+            }),
+          );
+          expect(bodyOf(result)).not.toEqual(
+            expect.objectContaining({ expiresAt: TRIAL_END }),
+          );
+        },
+      );
+
+      it.each([
+        ['App Store', 'APP_STORE' as const, 'ios' as const],
+        ['Play', 'PLAY_STORE' as const, 'android' as const],
+      ])(
+        'keeps PREMIUM on a canceled %s trial until the trial end',
+        async (_label, store, source) => {
+          mockEntitlementItems([
+            trialRow(store, {
+              status: 'CANCELED',
+              SK: 'ENTITLEMENT#2026-12-03T00:00:00.000Z#evt_cancel',
+              lastEventId: 'evt_cancel',
+              updatedAt: '2026-12-03T00:00:00.000Z',
+              expiresAt: '2099-12-08T00:00:00.000Z',
+            }),
+          ]);
+
+          const result = asResult(
+            await handler(event({ path: '/me', method: 'GET' })),
+          );
+
+          expect(result.statusCode).toBe(200);
+          expect(bodyOf(result)).toEqual(
+            expect.objectContaining({
+              tier: 'PREMIUM',
+              status: 'CANCELED',
+              store,
+              expiresAt: '2099-12-08T00:00:00.000Z',
+              features: {
+                unlimitedCatalog: true,
+                aiTryOn: true,
+                otherAi: true,
+              },
+              limits: null,
+              paidTier: {
+                tier: 'premium',
+                source,
+                expiresAt: '2099-12-08T00:00:00.000Z',
+              },
+            }),
+          );
+        },
+      );
+
+      it.each([
+        ['App Store', 'APP_STORE' as const],
+        ['Play', 'PLAY_STORE' as const],
+      ])(
+        'returns Free after an unconverted %s trial expires',
+        async (_label, store) => {
+          mockEntitlementItems([
+            trialRow(store, {
+              status: 'CANCELED',
+              expiresAt: '2020-12-08T00:00:00.000Z',
+            }),
+          ]);
+
+          const result = asResult(
+            await handler(event({ path: '/me', method: 'GET' })),
+          );
+
+          expect(result.statusCode).toBe(200);
+          expect(bodyOf(result)).toEqual(
+            expect.objectContaining({
+              tier: 'FREE',
+              status: 'EXPIRED',
+              features: {
+                unlimitedCatalog: false,
+                aiTryOn: false,
+                otherAi: false,
+              },
+              limits: { wardrobes: 1, items: 5, outfits: 5 },
+              paidTier: null,
+            }),
+          );
+        },
+      );
+
+      it('returns COMP Premium over an active App Store trial', async () => {
+        mockEntitlementItems([
+          trialRow('APP_STORE'),
+          {
+            PK: `USER#${OWNER_ID}`,
+            SK: 'ENTITLEMENT#COMP',
+            entityType: 'ENTITLEMENT',
+            userId: OWNER_ID,
+            tier: 'PREMIUM',
+            status: 'ACTIVE',
+            store: 'COMP',
+            source: 'comp',
+            createdAt: '2026-11-01T00:00:00.000Z',
+            updatedAt: '2026-11-01T00:00:00.000Z',
+          },
+        ]);
+
+        const result = asResult(
+          await handler(event({ path: '/me', method: 'GET' })),
+        );
+
+        expect(result.statusCode).toBe(200);
+        expect(bodyOf(result)).toEqual(
+          expect.objectContaining({
+            tier: 'PREMIUM',
+            status: 'ACTIVE',
+            store: 'COMP',
+            paidTier: { tier: 'premium', source: 'comp' },
+          }),
+        );
+        expect(bodyOf(result)).not.toHaveProperty('expiresAt');
+      });
+    });
+
     it('treats an expired Premium row as Free', async () => {
       mockDynamoSend.mockImplementation(async (command: DynamoCommand) => {
         if (
