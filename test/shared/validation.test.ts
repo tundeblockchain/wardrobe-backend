@@ -716,6 +716,49 @@ describe('validation', () => {
       });
     });
 
+    it('parses WARDROBE-299 size range, measurements, and new tokens', () => {
+      expect(
+        parseAiProfileBodyContext({
+          waistCm: 63,
+          bodyType: 'plus_size',
+          bodyShape: 'inverted-triangle',
+          heightCategory: 'tall',
+          clothingSizeRange: {
+            uk: { min: 6, max: 8 },
+            us: { min: 2, max: 4 },
+            eu: { min: 34, max: 36 },
+          },
+          measurementsCm: { bust: 82, waist: 63, hips: 90 },
+        }),
+      ).toEqual({
+        set: {
+          waistCm: 63,
+          bodyType: 'PLUS_SIZE',
+          bodyShape: 'INVERTED_TRIANGLE',
+          heightCategory: 'TALL',
+          clothingSizeRange: {
+            uk: { min: 6, max: 8 },
+            us: { min: 2, max: 4 },
+            eu: { min: 34, max: 36 },
+          },
+          measurementsCm: { bust: 82, waist: 63, hips: 90 },
+        },
+        remove: [],
+      });
+    });
+
+    it('clears WARDROBE-299 nested fields on PATCH when null', () => {
+      expect(
+        parseAiProfileBodyContext(
+          { clothingSizeRange: null, measurementsCm: '', bodyShape: null },
+          { allowClear: true },
+        ),
+      ).toEqual({
+        set: {},
+        remove: ['bodyShape', 'clothingSizeRange', 'measurementsCm'],
+      });
+    });
+
     it('clears fields on PATCH when null or blank', () => {
       expect(
         parseAiProfileBodyContext(
@@ -746,6 +789,17 @@ describe('validation', () => {
       ).toThrow(AppError);
       expect(() =>
         parseAiProfileBodyContext({ braSize: 34 }),
+      ).toThrow(AppError);
+      expect(() =>
+        parseAiProfileBodyContext({ clothingSizeRange: 'UK 10' }),
+      ).toThrow(AppError);
+      expect(() =>
+        parseAiProfileBodyContext({
+          clothingSizeRange: { uk: { min: 10, max: 8 } },
+        }),
+      ).toThrow(AppError);
+      expect(() =>
+        parseAiProfileBodyContext({ measurementsCm: 90 }),
       ).toThrow(AppError);
     });
   });

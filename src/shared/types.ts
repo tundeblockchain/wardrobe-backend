@@ -147,7 +147,8 @@ export const AI_PROFILE_STATUSES = [
 export type AiProfileStatus = (typeof AI_PROFILE_STATUSES)[number];
 
 /**
- * Optional body / context for Gemini try-on (WARDROBE-80 / WARDROBE-82).
+ * Optional body / context for Gemini try-on (WARDROBE-80 / WARDROBE-82 /
+ * WARDROBE-299).
  *
  * Same camelCase names in Dynamo, the Flutter DTO, and the try-on prompt.
  * Units are encoded in the field names (cm / kg / years). Soft-omit empty
@@ -155,31 +156,65 @@ export type AiProfileStatus = (typeof AI_PROFILE_STATUSES)[number];
  *
  * `braSize` is free-form (e.g. `34B`, `32C`) — no stronger existing
  * convention (`cupSize` / `bra_size`) was found.
+ *
+ * WARDROBE-299 adds optional `waistCm`, `clothingSizeRange`,
+ * `measurementsCm`, `bodyShape`, and `heightCategory`. All are additive.
+ * `clothingSize` stays a free-form string for older clients.
  */
 export const AI_PROFILE_BODY_FIELD_NAMES = [
   'heightCm',
   'weightKg',
   'bustCm',
+  'waistCm',
   'hipsCm',
   'clothingSize',
+  'clothingSizeRange',
   'braSize',
   'ageYears',
   'bodyType',
   'gender',
+  'bodyShape',
+  'heightCategory',
+  'measurementsCm',
 ] as const;
 
 export type AiProfileBodyFieldName = (typeof AI_PROFILE_BODY_FIELD_NAMES)[number];
+
+/** Numeric min/max for one clothing-size region (WARDROBE-299). */
+export interface ClothingSizeBounds {
+  min: number;
+  max: number;
+}
+
+/** UK / US / EU numeric clothing-size range (WARDROBE-299). */
+export interface ClothingSizeRange {
+  uk?: ClothingSizeBounds;
+  us?: ClothingSizeBounds;
+  eu?: ClothingSizeBounds;
+}
+
+/** Bust / waist / hips in centimetres (WARDROBE-299). */
+export interface BodyMeasurementsCm {
+  bust?: number;
+  waist?: number;
+  hips?: number;
+}
 
 export interface AiProfileBodyContext {
   heightCm?: number;
   weightKg?: number;
   bustCm?: number;
+  waistCm?: number;
   hipsCm?: number;
   clothingSize?: string;
+  clothingSizeRange?: ClothingSizeRange;
   braSize?: string;
   ageYears?: number;
   bodyType?: string;
   gender?: string;
+  bodyShape?: string;
+  heightCategory?: string;
+  measurementsCm?: BodyMeasurementsCm;
 }
 
 /**
@@ -194,9 +229,10 @@ export interface AiProfileBodyContext {
  * (WARDROBE-73 / WARDROBE-79) — never persisted in Dynamo. Flutter
  * WARDROBE-71 reads `frontImageUrl`. PERSONAL rows coerce Dynamo Set /
  * `{ objectKey }` reference shapes onto the same field.
- * Optional body/context fields (WARDROBE-80 / WARDROBE-82) use the same
- * names in Dynamo and the try-on prompt. Flutter WARDROBE-81 / WARDROBE-83
- * should adopt these.
+ * Optional body/context fields (WARDROBE-80 / WARDROBE-82 / WARDROBE-299)
+ * use the same names in Dynamo and the try-on prompt. Flutter WARDROBE-81
+ * / WARDROBE-83 should adopt these. New WARDROBE-299 fields are optional
+ * and additive so older pickers can ignore them.
  *
  * `mainImageKey` (WARDROBE-157) is PERSONAL-only. Soft-omitted when empty.
  * When set it is always a member of `referenceImages`. `frontImageUrl` is

@@ -75,12 +75,17 @@ interface CreateAiProfileBody {
   heightCm?: unknown;
   weightKg?: unknown;
   bustCm?: unknown;
+  waistCm?: unknown;
   hipsCm?: unknown;
   clothingSize?: unknown;
+  clothingSizeRange?: unknown;
   braSize?: unknown;
   ageYears?: unknown;
   bodyType?: unknown;
   gender?: unknown;
+  bodyShape?: unknown;
+  heightCategory?: unknown;
+  measurementsCm?: unknown;
 }
 
 type UpdateAiProfileBody = CreateAiProfileBody;
