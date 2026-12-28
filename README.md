@@ -2313,12 +2313,17 @@ Same camelCase names in the JSON DTO, Dynamo attributes, and the Gemini try-on p
 | `heightCm` | number (int or decimal) | centimetres | no | Range 50–250 |
 | `weightKg` | number (int or decimal) | kilograms | no | Range 15–400 |
 | `bustCm` | number (int or decimal) | centimetres | no | Range 40–200 |
+| `waistCm` | number (int or decimal) | centimetres | no | Range 40–200 (WARDROBE-299) |
 | `hipsCm` | number (int or decimal) | centimetres | no | Range 40–200 |
 | `clothingSize` | string | — | no | Free-form clothing size, max 32 chars. Examples: `XS`, `S`, `M`, `L`, `XL`, `UK 10`, `US 8` |
+| `clothingSizeRange` | object | — | no | Optional UK/US/EU numeric `{min,max}` (WARDROBE-299). Example: `{"uk":{"min":6,"max":8},"us":{"min":2,"max":4},"eu":{"min":34,"max":36}}` |
 | `braSize` | string | — | no | Free-form bra / cup size, max 32 chars. Examples: `34B`, `32C`, `36DD`. Not canonicalized. Flutter WARDROBE-83 should send this name. |
 | `ageYears` | integer | years | no | Range 1–120 |
-| `bodyType` | string | — | no | Recommended: `SLIM`, `AVERAGE`, `ATHLETIC`, `CURVY`, `PLUS`, `PETITE`. Other non-empty strings are stored. Known tokens are canonicalized (`slim` → `SLIM`). |
+| `bodyType` | string | — | no | Recommended: `SLIM`, `AVERAGE`, `ATHLETIC`, `CURVY`, `FULLER`, `PLUS`, `PLUS_SIZE`, `PETITE`. Other non-empty strings are stored. Known tokens are canonicalized (`slim` → `SLIM`, `plus_size` → `PLUS_SIZE`). |
 | `gender` | string | — | no | Recommended: `FEMALE`, `MALE`, `NON_BINARY`, `UNSPECIFIED`. Other non-empty strings are stored. Known tokens are canonicalized (`non-binary` → `NON_BINARY`). |
+| `bodyShape` | string | — | no | Recommended: `STRAIGHT`, `PEAR`, `BALANCED`, `HOURGLASS`, `APPLE`, `FULLER_BALANCED`, `INVERTED_TRIANGLE` (WARDROBE-299). Other non-empty strings are stored. |
+| `heightCategory` | string | — | no | Recommended: `PETITE`, `REGULAR`, `TALL` (WARDROBE-299). Other non-empty strings are stored. |
+| `measurementsCm` | object | centimetres | no | Optional `{bust, waist, hips}` (WARDROBE-299). Soft-omitted when empty. |
 
 Soft-omit rules (must not break create / get / list / try-on):
 
@@ -2609,9 +2614,9 @@ Future PROCESS_AI_PROFILE worker (not shipped):
 
 This ticket does **not** enqueue `PROCESS_AI_PROFILE`. The clothing-item worker only accepts `PROCESS_WARDROBE_ITEM` and would drop any other job type as poison. The in-repo hook is `statusAfterReferenceImagesAttached()` (returns `READY`) plus `buildProcessAiProfileJob()`. A later worker ticket can flip attach to `PENDING` and enqueue that job.
 
-### Generic models (WARDROBE-45)
+### Generic models (WARDROBE-45 / WARDROBE-299)
 
-Four `READY` `GENERIC_MODEL` profiles are written at deploy by a CDK custom resource (`GenericModelSeedFn`). IDs are stable so Flutter can cache them. Users still cannot `POST` or `DELETE` generic models (`400` / `403`). Account wipe never touches the catalog.
+33 `READY` `GENERIC_MODEL` profiles are written at deploy by a CDK custom resource (`GenericModelSeedFn`). IDs are stable so Flutter can cache them. Users still cannot `POST` or `DELETE` generic models (`400` / `403`). Account wipe never touches the catalog.
 
 | `aiProfileId` | `label` | Placeholder S3 key | Seeded body context |
 | --- | --- | --- | --- |
@@ -2619,6 +2624,8 @@ Four `READY` `GENERIC_MODEL` profiles are written at deploy by a CDK custom reso
 | `profile_generic_02` | Jordan | `shared/ai-profiles/generic/jordan/front.png` | `heightCm` 168, `weightKg` 62, `clothingSize` S, `ageYears` 26, `bodyType` SLIM |
 | `profile_generic_03` | Sam | `shared/ai-profiles/generic/sam/front.png` | `heightCm` 180, `weightKg` 78, `clothingSize` L, `ageYears` 30, `bodyType` ATHLETIC |
 | `profile_generic_04` | Riley | `shared/ai-profiles/generic/riley/front.png` | `heightCm` 162, `weightKg` 58, `clothingSize` S, `ageYears` 24, `bodyType` PETITE |
+
+WARDROBE-299 adds `profile_generic_05`–`profile_generic_33` (Simone through Amber) with the same `shared/ai-profiles/generic/{slug}/front.png` key layout plus optional `gender`, `clothingSizeRange`, `measurementsCm`, `bodyShape`, and `heightCategory`. The original four rows are unchanged.
 
 List (same payload from either route):
 
@@ -2686,7 +2693,7 @@ curl -H "Authorization: Bearer $TOKEN" \
   "$API_URL/ai-profiles/models"
 ```
 
-Replacing an image in place (same key) does not require re-seeding. Adding a fifth model means editing `src/functions/ai-profiles/catalog.ts` (`GENERIC_MODEL_CATALOG_VERSION`) and redeploying, or putting a matching Dynamo row by hand.
+Replacing an image in place (same key) does not require re-seeding. Adding another model means editing `src/functions/ai-profiles/catalog.ts` (`GENERIC_MODEL_CATALOG_VERSION`) and redeploying, or putting a matching Dynamo row by hand.
 
 #### Re-run the seed (CLI)
 

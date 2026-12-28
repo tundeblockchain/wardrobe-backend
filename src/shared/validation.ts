@@ -10,6 +10,9 @@ import {
   AI_PROFILE_TYPES,
   AiProfileBodyContext,
   AiProfileBodyFieldName,
+  BodyMeasurementsCm,
+  ClothingSizeBounds,
+  ClothingSizeRange,
   AiProfileType,
   CLOTHING_CATEGORIES,
   CLOTHING_COLOURS,
@@ -758,21 +761,43 @@ export const AI_PROFILE_GENDERS = [
   'UNSPECIFIED',
 ] as const;
 
-/** Recommended body-type tokens (WARDROBE-80). Other non-empty strings are kept. */
+/** Recommended body-type tokens (WARDROBE-80 / WARDROBE-299). Other non-empty strings are kept. */
 export const AI_PROFILE_BODY_TYPES = [
   'SLIM',
   'AVERAGE',
   'ATHLETIC',
   'CURVY',
+  'FULLER',
   'PLUS',
+  'PLUS_SIZE',
   'PETITE',
+] as const;
+
+/** Recommended body-shape tokens (WARDROBE-299). Other non-empty strings are kept. */
+export const AI_PROFILE_BODY_SHAPES = [
+  'STRAIGHT',
+  'PEAR',
+  'BALANCED',
+  'HOURGLASS',
+  'APPLE',
+  'FULLER_BALANCED',
+  'INVERTED_TRIANGLE',
+] as const;
+
+/** Recommended height-category tokens (WARDROBE-299). Other non-empty strings are kept. */
+export const AI_PROFILE_HEIGHT_CATEGORIES = [
+  'PETITE',
+  'REGULAR',
+  'TALL',
 ] as const;
 
 export const AI_PROFILE_HEIGHT_CM = { min: 50, max: 250 } as const;
 export const AI_PROFILE_WEIGHT_KG = { min: 15, max: 400 } as const;
 export const AI_PROFILE_BUST_CM = { min: 40, max: 200 } as const;
+export const AI_PROFILE_WAIST_CM = { min: 40, max: 200 } as const;
 export const AI_PROFILE_HIPS_CM = { min: 40, max: 200 } as const;
 export const AI_PROFILE_AGE_YEARS = { min: 1, max: 120 } as const;
+export const AI_PROFILE_CLOTHING_SIZE_BOUNDS = { min: 0, max: 80 } as const;
 
 /** Optional display name. Same default as other optional strings. */
 export const AI_PROFILE_LABEL_MAX = 100;
@@ -815,6 +840,7 @@ export function parseAiProfileBodyContext(
   assignMeasurement(source, 'heightCm', AI_PROFILE_HEIGHT_CM, set, remove, allowClear);
   assignMeasurement(source, 'weightKg', AI_PROFILE_WEIGHT_KG, set, remove, allowClear);
   assignMeasurement(source, 'bustCm', AI_PROFILE_BUST_CM, set, remove, allowClear);
+  assignMeasurement(source, 'waistCm', AI_PROFILE_WAIST_CM, set, remove, allowClear);
   assignMeasurement(source, 'hipsCm', AI_PROFILE_HIPS_CM, set, remove, allowClear);
 
   assignOptionalString(source, 'clothingSize', 32, set, remove, allowClear);
@@ -829,6 +855,24 @@ export function parseAiProfileBodyContext(
     allowClear,
   );
   assignToken(source, 'gender', AI_PROFILE_GENDERS, set, remove, allowClear);
+  assignToken(
+    source,
+    'bodyShape',
+    AI_PROFILE_BODY_SHAPES,
+    set,
+    remove,
+    allowClear,
+  );
+  assignToken(
+    source,
+    'heightCategory',
+    AI_PROFILE_HEIGHT_CATEGORIES,
+    set,
+    remove,
+    allowClear,
+  );
+  assignClothingSizeRange(source, set, remove, allowClear);
+  assignMeasurementsCm(source, set, remove, allowClear);
 
   return { set, remove };
 }
@@ -881,7 +925,7 @@ export function hasAiProfileDisplayWrite(
 
 function assignMeasurement(
   source: Record<string, unknown>,
-  field: 'heightCm' | 'weightKg' | 'bustCm' | 'hipsCm',
+  field: 'heightCm' | 'weightKg' | 'bustCm' | 'waistCm' | 'hipsCm',
   range: { min: number; max: number },
   set: AiProfileBodyContext,
   remove: AiProfileBodyFieldName[],
@@ -980,7 +1024,7 @@ function assignClearableString<T extends string>(
 
 function assignToken(
   source: Record<string, unknown>,
-  field: 'bodyType' | 'gender',
+  field: 'bodyType' | 'gender' | 'bodyShape' | 'heightCategory',
   known: readonly string[],
   set: AiProfileBodyContext,
   remove: AiProfileBodyFieldName[],
@@ -1005,6 +1049,145 @@ function assignToken(
 function canonicalizeKnownToken(value: string, known: readonly string[]): string {
   const normalized = value.toUpperCase().replace(/[\s-]+/g, '_');
   return known.includes(normalized) ? normalized : value;
+}
+
+function assignClothingSizeRange(
+  source: Record<string, unknown>,
+  set: AiProfileBodyContext,
+  remove: AiProfileBodyFieldName[],
+  allowClear: boolean,
+): void {
+  if (!('clothingSizeRange' in source)) {
+    return;
+  }
+  const value = source.clothingSizeRange;
+  if (isClearValue(value)) {
+    if (allowClear) {
+      remove.push('clothingSizeRange');
+    }
+    return;
+  }
+  const parsed = requireClothingSizeRange(value);
+  if (parsed) {
+    set.clothingSizeRange = parsed;
+  }
+}
+
+function assignMeasurementsCm(
+  source: Record<string, unknown>,
+  set: AiProfileBodyContext,
+  remove: AiProfileBodyFieldName[],
+  allowClear: boolean,
+): void {
+  if (!('measurementsCm' in source)) {
+    return;
+  }
+  const value = source.measurementsCm;
+  if (isClearValue(value)) {
+    if (allowClear) {
+      remove.push('measurementsCm');
+    }
+    return;
+  }
+  const parsed = requireBodyMeasurementsCm(value);
+  if (parsed) {
+    set.measurementsCm = parsed;
+  }
+}
+
+function requireClothingSizeRange(value: unknown): ClothingSizeRange | undefined {
+  if (!isPlainObject(value)) {
+    throw Errors.validation('clothingSizeRange must be an object.');
+  }
+  const range: ClothingSizeRange = {};
+  const uk = optionalSizeBounds(value.uk, 'clothingSizeRange.uk');
+  const us = optionalSizeBounds(value.us, 'clothingSizeRange.us');
+  const eu = optionalSizeBounds(value.eu, 'clothingSizeRange.eu');
+  if (uk) {
+    range.uk = uk;
+  }
+  if (us) {
+    range.us = us;
+  }
+  if (eu) {
+    range.eu = eu;
+  }
+  return Object.keys(range).length > 0 ? range : undefined;
+}
+
+function optionalSizeBounds(
+  value: unknown,
+  field: string,
+): ClothingSizeBounds | undefined {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+  if (!isPlainObject(value)) {
+    throw Errors.validation(`${field} must be an object.`);
+  }
+  if (!('min' in value) || !('max' in value)) {
+    throw Errors.validation(`${field} must include min and max.`);
+  }
+  const min = optionalFiniteNumber(
+    value.min,
+    `${field}.min`,
+    AI_PROFILE_CLOTHING_SIZE_BOUNDS.min,
+    AI_PROFILE_CLOTHING_SIZE_BOUNDS.max,
+  );
+  const max = optionalFiniteNumber(
+    value.max,
+    `${field}.max`,
+    AI_PROFILE_CLOTHING_SIZE_BOUNDS.min,
+    AI_PROFILE_CLOTHING_SIZE_BOUNDS.max,
+  );
+  if (min === undefined || max === undefined) {
+    throw Errors.validation(`${field} must include min and max.`);
+  }
+  if (min > max) {
+    throw Errors.validation(`${field}.min must be less than or equal to ${field}.max.`);
+  }
+  return { min, max };
+}
+
+function requireBodyMeasurementsCm(
+  value: unknown,
+): BodyMeasurementsCm | undefined {
+  if (!isPlainObject(value)) {
+    throw Errors.validation('measurementsCm must be an object.');
+  }
+  const measurements: BodyMeasurementsCm = {};
+  const bust = optionalMeasurementCm(value.bust, 'measurementsCm.bust');
+  const waist = optionalMeasurementCm(value.waist, 'measurementsCm.waist');
+  const hips = optionalMeasurementCm(value.hips, 'measurementsCm.hips');
+  if (bust !== undefined) {
+    measurements.bust = bust;
+  }
+  if (waist !== undefined) {
+    measurements.waist = waist;
+  }
+  if (hips !== undefined) {
+    measurements.hips = hips;
+  }
+  return Object.keys(measurements).length > 0 ? measurements : undefined;
+}
+
+function optionalMeasurementCm(
+  value: unknown,
+  field: string,
+): number | undefined {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+  return optionalFiniteNumber(
+    value,
+    field,
+    AI_PROFILE_BUST_CM.min,
+    AI_PROFILE_BUST_CM.max,
+  );
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isClearValue(value: unknown): boolean {

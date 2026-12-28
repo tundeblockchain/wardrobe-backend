@@ -253,9 +253,41 @@ describe('buildTryOnPrompt (WARDROBE-75)', () => {
     expect(prompt).not.toContain('bust');
     expect(prompt).not.toContain('hips');
     expect(prompt).not.toContain('age:');
+    expect(prompt).not.toContain('- body shape:');
+    expect(prompt).not.toContain('- height category:');
+    expect(prompt).not.toContain('- clothing size range:');
     expect(prompt).toContain(
       'When body context is provided, fit garments to that height, size, and proportions.',
     );
+  });
+
+  it('includes expanded fit context in the try-on prompt when present', () => {
+    const prompt = buildTryOnPrompt(
+      composeOutfitTryOn([
+        garment({ slot: 'TOP', category: 'TOP', subcategory: 'SHIRT' }),
+      ]),
+      {
+        gender: 'FEMALE',
+        bustCm: 82,
+        waistCm: 63,
+        hipsCm: 90,
+        bodyShape: 'STRAIGHT',
+        heightCategory: 'TALL',
+        clothingSizeRange: {
+          uk: { min: 6, max: 8 },
+          us: { min: 2, max: 4 },
+          eu: { min: 34, max: 36 },
+        },
+      },
+    );
+
+    expect(prompt).toContain('- gender: FEMALE');
+    expect(prompt).toContain('- bust: 82 cm');
+    expect(prompt).toContain('- waist: 63 cm');
+    expect(prompt).toContain('- hips: 90 cm');
+    expect(prompt).toContain('- body shape: STRAIGHT');
+    expect(prompt).toContain('- height category: TALL');
+    expect(prompt).toContain('- clothing size range: UK 6-8, US 2-4, EU 34-36');
   });
 
   it('omits the body context section when no measurements are set', () => {

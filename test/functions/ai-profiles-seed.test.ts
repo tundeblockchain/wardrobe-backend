@@ -62,13 +62,25 @@ describe('seedGenericModels (WARDROBE-45)', () => {
           updatedAt: GENERIC_MODEL_CATALOG_CREATED_AT,
           heightCm: entry.body?.heightCm,
           weightKg: entry.body?.weightKg,
-          clothingSize: entry.body?.clothingSize,
           ageYears: entry.body?.ageYears,
           bodyType: entry.body?.bodyType,
         }),
       );
-      expect(item).not.toHaveProperty('bustCm');
-      expect(item).not.toHaveProperty('gender');
+      if (entry.body?.clothingSize === undefined) {
+        expect(item).not.toHaveProperty('clothingSize');
+      } else {
+        expect(item?.clothingSize).toBe(entry.body.clothingSize);
+      }
+      if (entry.body?.bustCm === undefined) {
+        expect(item).not.toHaveProperty('bustCm');
+      } else {
+        expect(item?.bustCm).toBe(entry.body.bustCm);
+      }
+      if (entry.body?.gender === undefined) {
+        expect(item).not.toHaveProperty('gender');
+      } else {
+        expect(item?.gender).toBe(entry.body.gender);
+      }
     }
   });
 

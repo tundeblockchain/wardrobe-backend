@@ -1779,8 +1779,8 @@ describe('me handler (WARDROBE-36)', () => {
     });
 
     describe('intro-offer trial (WARDROBE-295)', () => {
-      const TRIAL_END = '2026-12-08T00:00:00.000Z';
-      const PAID_END = '2027-01-08T00:00:00.000Z';
+      const TRIAL_END = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      const PAID_END = new Date(Date.now() + 38 * 24 * 60 * 60 * 1000).toISOString();
 
       function mockEntitlementItems(items: DynamoItem[]) {
         mockDynamoSend.mockImplementation(async (command: DynamoCommand) => {
