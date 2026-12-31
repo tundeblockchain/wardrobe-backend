@@ -1015,7 +1015,7 @@ PUT /wishlist/{wishId}/images
 
 GET / list / update responses add optional `images: [{ "key", "url" }]` in order, cover first. `url` is a short-lived presigned GET. `image`, `originalImageUrl`, and `processedImageUrl` are unchanged. Rows with no stored extra photos omit `images`; clients treat a missing field as `[cover]`. Extra photos do not count toward item limits or Premium gating.
 
-Deleting an item or wish also deletes all of its stored photo objects. Try-on uses every photo of each garment as Gemini reference images on the item, wish, and outfit paths. The try-on / shopping cache fingerprint includes the ordered key list so a reorder is not a stale hit.
+Deleting an item or wish also deletes all of its stored photo objects. Item and wish try-on send every ordered photo of the garment as Gemini references. Outfit try-on sends only the cover (first key / legacy cover image) per garment (WARDROBE-307). Item and wish render caches, and the shopping cache, fingerprint the ordered key list so a reorder is not a stale hit. The outfit render cache fingerprints covers only, so changing a non-cover photo does not invalidate it.
 
 #### Clothing-item image URLs (WARDROBE-54)
 
@@ -1741,7 +1741,7 @@ AuthZ / validation:
 
 The clothing-item worker is unchanged (`PROCESS_WARDROBE_ITEM` only). Try-on uses a dedicated queue `wardrobe-outfit-render-{stage}` + `OutfitRenderFn` so item-processing poison handling stays isolated.
 
-**Worker:** Dynamo is the source of truth. It reloads the outfit (owner check), the profile (`getReadableAiProfile` + `READY` + the frontal `front.*` reference image + optional WARDROBE-80 / WARDROBE-82 body/context fields), and each garment (prefer `originalKey`, else `processedKey` — cutouts overlay too easily). Gemini `generateContent` (image, `3:4`) writes a **new** `renders/{renderId}.png` and **appends** that key to `renderHistory` — it does not overwrite earlier successful try-ons. Present body fields are added to the prompt (`height: 175 cm`, `bra size: 34B`, …); missing fields are omitted and do not fail render. Permanent Gemini / missing-image / profile errors set `FAILED` with `render.error` and ack (history of earlier successes is kept). Transient errors are SQS batch failures (`maxReceiveCount: 3` then DLQ). Poison messages (invalid JSON, wrong `jobType`, missing fields) are acked.
+**Worker:** Dynamo is the source of truth. It reloads the outfit (owner check), the profile (`getReadableAiProfile` + `READY` + the frontal `front.*` reference image + optional WARDROBE-80 / WARDROBE-82 body/context fields), and each garment (prefer `originalKey`, else `processedKey` — cutouts overlay too easily). Outfit try-on sends Gemini one image per garment — the cover (WARDROBE-307). Gemini `generateContent` (image, `3:4`) writes a **new** `renders/{renderId}.png` and **appends** that key to `renderHistory` — it does not overwrite earlier successful try-ons. Present body fields are added to the prompt (`height: 175 cm`, `bra size: 34B`, …); missing fields are omitted and do not fail render. Permanent Gemini / missing-image / profile errors set `FAILED` with `render.error` and ack (history of earlier successes is kept). Transient errors are SQS batch failures (`maxReceiveCount: 3` then DLQ). Poison messages (invalid JSON, wrong `jobType`, missing fields) are acked.
 
 ### Outfit render history (WARDROBE-85) — Flutter WARDROBE-84 contract
 
@@ -1934,7 +1934,7 @@ Validation (POST):
 
 The item must have an image (`originalKey` preferred, else `processedKey`). The Virtual Profile must be `READY` with at least one reference image (same helper as outfits). Copy to another wardrobe does **not** copy `render` / `renderHistory` (those S3 keys include the source `itemId`). Move keeps the same `itemId` and therefore the same render keys.
 
-**Worker:** same `OutfitRenderFn` + `wardrobe-outfit-render-{stage}` queue. `RENDER_ITEM` reloads the item, the READY Virtual Profile (frontal reference + optional body context), and the single garment, then writes a new `renders/{renderId}.png` and appends `renderHistory`. Job-done inbox uses `jobType: RENDER_ITEM` with `itemId` + `renderId`.
+**Worker:** same `OutfitRenderFn` + `wardrobe-outfit-render-{stage}` queue. `RENDER_ITEM` reloads the item, the READY Virtual Profile (frontal reference + optional body context), and the single garment (every ordered original photo, cover first), then writes a new `renders/{renderId}.png` and appends `renderHistory`. Job-done inbox uses `jobType: RENDER_ITEM` with `itemId` + `renderId`.
 
 ### Wish Virtual Try On / render (WARDROBE-253)
 

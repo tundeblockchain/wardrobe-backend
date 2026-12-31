@@ -168,7 +168,8 @@ async function processOutfitJob(
 
   try {
     const garments = await loadGarmentImages(job, outfit);
-    const photoCacheKey = tryOnPhotoCacheKey(garments);
+    // WARDROBE-307 — fingerprint the cover only, matching Gemini input.
+    const photoCacheKey = tryOnPhotoCacheKey(garments, 'cover');
     if (
       shouldSkipUnchangedPhotos(
         current,

@@ -611,7 +611,7 @@ describe('outfit render worker (WARDROBE-47)', () => {
     });
   });
 
-  it('does not skip when photo order changed (WARDROBE-306 cache key)', async () => {
+  it('does not skip when the cover photo changes (WARDROBE-307 cache key)', async () => {
     const front = `users/${OWNER_ID}/uploads/tee.jpg`;
     const back = `users/${OWNER_ID}/uploads/tee-back.jpg`;
     mockSend.mockImplementation(async (command: Command) => {
@@ -625,7 +625,7 @@ describe('outfit render worker (WARDROBE-47)', () => {
                 status: 'READY',
                 aiProfileId: PROFILE_ID,
                 imageKey: RENDER_KEY,
-                photoCacheKey: `${front}\n${back}`,
+                photoCacheKey: front,
               },
             }),
           };
@@ -650,13 +650,55 @@ describe('outfit render worker (WARDROBE-47)', () => {
 
     expect(result).toEqual({ batchItemFailures: [] });
     expect(mockRunTryOn).toHaveBeenCalled();
-    expect(mockRunTryOn.mock.calls[0][0].garmentImages[0].extraObjectKeys).toEqual(
-      [front],
-    );
-    expect(renderUpdates()[1].photoCacheKey).toBe(`${back}\n${front}`);
+    expect(mockRunTryOn.mock.calls[0][0].garmentImages[0].objectKey).toBe(back);
+    expect(renderUpdates()[1].photoCacheKey).toBe(back);
+    expect(renderUpdates()[1].photoCacheKey).not.toBe(`${back}\n${front}`);
   });
 
-  it('passes every clothing-item photo into outfit try-on (WARDROBE-306)', async () => {
+  it('skips try-on when only a non-cover photo is reordered (WARDROBE-307)', async () => {
+    const front = `users/${OWNER_ID}/uploads/tee.jpg`;
+    const back = `users/${OWNER_ID}/uploads/tee-back.jpg`;
+    const detail = `users/${OWNER_ID}/uploads/tee-detail.jpg`;
+    mockSend.mockImplementation(async (command: Command) => {
+      if (command._op === 'Get') {
+        const sk = command.input.Key?.SK ?? '';
+        const pk = command.input.Key?.PK ?? '';
+        if (sk.startsWith('OUTFIT#')) {
+          return {
+            Item: dynamoOutfit({
+              render: {
+                status: 'READY',
+                aiProfileId: PROFILE_ID,
+                imageKey: RENDER_KEY,
+                photoCacheKey: front,
+              },
+            }),
+          };
+        }
+        if (sk.startsWith('ITEM#')) {
+          return {
+            Item: dynamoItem({
+              originalKey: front,
+              imageKeys: [front, detail, back],
+            }),
+          };
+        }
+        if (pk === 'AIPROFILE#GENERIC_MODEL') {
+          return { Item: dynamoGenericProfile() };
+        }
+        return { Item: undefined };
+      }
+      throw new Error('Unchanged cover must not rewrite a READY outfit');
+    });
+
+    const result = await handler(eventFor(job()));
+
+    expect(result).toEqual({ batchItemFailures: [] });
+    expect(mockRunTryOn).not.toHaveBeenCalled();
+    expect(renderUpdates()).toEqual([]);
+  });
+
+  it('keys outfit render cache on the cover only even with extra photos (WARDROBE-307)', async () => {
     const front = `users/${OWNER_ID}/uploads/tee.jpg`;
     const back = `users/${OWNER_ID}/uploads/tee-back.jpg`;
     mockSend.mockImplementation(async (command: Command) => {
@@ -694,6 +736,8 @@ describe('outfit render worker (WARDROBE-47)', () => {
         ],
       }),
     );
+    expect(renderUpdates()[1].photoCacheKey).toBe(front);
+    expect(renderUpdates()[1].photoCacheKey).not.toBe(`${front}\n${back}`);
   });
 
   it('sets FAILED when the profile is not READY', async () => {
@@ -1129,6 +1173,7 @@ describe('wish render worker (WARDROBE-253)', () => {
         ],
       }),
     );
+    expect(renderUpdates()[1].photoCacheKey).toBe(`${front}\n${back}`);
   });
 
   it('acks a missing wish without writing FAILED', async () => {

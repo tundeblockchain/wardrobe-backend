@@ -58,6 +58,8 @@ export interface OutfitTryOnGarment {
   /**
    * WARDROBE-306 — extra original photos of this same garment (back,
    * close-ups), in display order after the cover `objectKey`.
+   * Item and wish try-on send these; outfit try-on ignores them and
+   * uses `objectKey` only (WARDROBE-307).
    */
   extraObjectKeys?: string[];
   category?: ClothingCategory;

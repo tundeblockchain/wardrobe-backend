@@ -21,7 +21,10 @@ import {
   resolveGeminiImageMimeType,
 } from './gemini';
 import { resolveMainImageKey } from '../ai-profiles/model';
-import { garmentReferenceObjectKeys } from '../../shared/reference-photos';
+import {
+  garmentTryOnObjectKeys,
+  type TryOnPhotoMode,
+} from '../../shared/reference-photos';
 import {
   buildTryOnPrompt,
   composeOutfitTryOn,
@@ -165,6 +168,7 @@ export async function runOutfitTryOn(
       profileBody: input.profileBody,
       mainImageKey: input.mainImageKey,
       renderId: input.renderId,
+      photoMode: 'cover',
     },
     deps,
   );
@@ -246,9 +250,15 @@ async function runTryOnRender(
     profileBody?: AiProfileBodyContext;
     mainImageKey?: string;
     renderId?: string;
+    /**
+     * WARDROBE-307 — outfit try-on sends the cover only; item and wish
+     * send every ordered original (`all`, the default).
+     */
+    photoMode?: TryOnPhotoMode;
   },
   deps: TryOnDeps = {},
 ): Promise<string> {
+  const photoMode = input.photoMode ?? 'all';
   const profileKeys = selectTryOnProfileImageKeys(
     input.profileImageKeys,
     input.mainImageKey,
@@ -288,7 +298,7 @@ async function runTryOnRender(
     });
   }
   for (const garment of composed.worn) {
-    const photoKeys = garmentReferenceObjectKeys(garment);
+    const photoKeys = garmentTryOnObjectKeys(garment, photoMode);
     for (let index = 0; index < photoKeys.length; index += 1) {
       const original = await readImage(store, photoKeys[index]);
       const base = garmentImageLabel(garment);
@@ -320,7 +330,8 @@ async function runTryOnRender(
     garments: input.garmentImages.length,
     wornGarments: composed.worn.length,
     wornGarmentPhotos: composed.worn.reduce(
-      (count, garment) => count + garmentReferenceObjectKeys(garment).length,
+      (count, garment) =>
+        count + garmentTryOnObjectKeys(garment, photoMode).length,
       0,
     ),
     omittedGarments: composed.omitted.length,
