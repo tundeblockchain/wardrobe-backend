@@ -54,6 +54,18 @@ export function renderRequestId(value: unknown): string | undefined {
   return raw.renderId.trim();
 }
 
+/** Internal WARDROBE-304 pose id on Dynamo `render` — not part of the Flutter DTO. */
+export function renderPoseId(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.poseId !== 'string' || !raw.poseId.trim()) {
+    return undefined;
+  }
+  return raw.poseId.trim();
+}
+
 export function toRenderHistory(value: unknown): OutfitRenderHistoryEntry[] {
   if (!Array.isArray(value)) {
     return [];

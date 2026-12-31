@@ -10,6 +10,13 @@ import {
   resolveItemSubcategory,
   type OutfitTryOnGarment,
 } from '../../src/functions/processing/outfit-context';
+import {
+  matchingTryOnPoses,
+  selectTryOnPose,
+  TRY_ON_POSE_NEGATIVE_INSTRUCTION,
+  TRY_ON_POSE_SHARED_FRAMING,
+  TRY_ON_POSES,
+} from '../../src/functions/processing/try-on-pose';
 import { DynamoItem } from '../../src/shared/types';
 
 function clothingItem(overrides: Partial<DynamoItem> = {}): DynamoItem {
@@ -208,6 +215,9 @@ describe('buildTryOnPrompt (WARDROBE-75)', () => {
     expect(prompt).toContain('Generate a NEW photorealistic fashion photograph');
     expect(prompt).toContain('Do not overlay, paste, collage, or composite');
     expect(prompt).toContain('cute, well-lit room in a house');
+    expect(matchingTryOnPoses(prompt)).toHaveLength(1);
+    expect(prompt).toContain(TRY_ON_POSE_SHARED_FRAMING);
+    expect(prompt).toContain(TRY_ON_POSE_NEGATIVE_INSTRUCTION);
     expect(prompt).not.toContain('Keep the person\'s face, body shape, skin tone, hair, and pose');
     expect(personImageLabel()).toBe(
       'Person identity reference — use for face and body only, not as the output canvas',
@@ -251,7 +261,7 @@ describe('buildTryOnPrompt (WARDROBE-75)', () => {
     expect(prompt).toContain('- bra size: 34B');
     expect(prompt).toContain('- gender: FEMALE');
     expect(prompt).not.toContain('bust');
-    expect(prompt).not.toContain('hips');
+    expect(prompt).not.toContain('- hips:');
     expect(prompt).not.toContain('age:');
     expect(prompt).not.toContain('- body shape:');
     expect(prompt).not.toContain('- height category:');
@@ -299,5 +309,40 @@ describe('buildTryOnPrompt (WARDROBE-75)', () => {
 
     expect(prompt).not.toContain('Person body context');
     expect(prompt).not.toContain('- height:');
+  });
+
+  it('includes exactly one seeded fashion pose plus shared framing (WARDROBE-304)', () => {
+    const pose = selectTryOnPose('rend_prompt1abc');
+    const prompt = buildTryOnPrompt(
+      composeOutfitTryOn([
+        garment({ slot: 'TOP', category: 'TOP', subcategory: 'SHIRT' }),
+      ]),
+      undefined,
+      pose,
+    );
+
+    expect(matchingTryOnPoses(prompt)).toEqual([pose]);
+    expect(prompt).toContain(TRY_ON_POSE_SHARED_FRAMING);
+    expect(prompt).toContain('20-30 degrees');
+    expect(prompt).toContain('head to feet');
+    expect(prompt).toContain(TRY_ON_POSE_NEGATIVE_INSTRUCTION);
+    expect(prompt).toContain(
+      'The person image is an identity reference only (face, skin tone, hair, body shape, apparent age).',
+    );
+    expect(prompt).toContain('Return one full-body image.');
+    expect(prompt).not.toContain('front/side');
+  });
+
+  it('can emit each catalog pose without the others', () => {
+    for (const pose of TRY_ON_POSES) {
+      const prompt = buildTryOnPrompt(
+        composeOutfitTryOn([
+          garment({ slot: 'TOP', category: 'TOP', subcategory: 'SHIRT' }),
+        ]),
+        undefined,
+        pose,
+      );
+      expect(matchingTryOnPoses(prompt)).toEqual([pose]);
+    }
   });
 });

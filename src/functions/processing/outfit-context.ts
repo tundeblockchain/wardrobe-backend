@@ -8,9 +8,15 @@ import {
   GarmentAiMetadata,
 } from '../../shared/types';
 import { formatAiProfileBodyContextForPrompt } from '../ai-profiles/body-context';
+import {
+  buildTryOnPosePromptLines,
+  selectTryOnPose,
+  type TryOnPose,
+} from './try-on-pose';
 
 /**
  * WARDROBE-75 — ground try-on in the outfit's actual garments.
+ * WARDROBE-304 — one seeded fashion pose per try-on (see try-on-pose.ts).
  *
  * The worker already loads each clothing item. This module reads the
  * existing category / subcategory (user fields first, AI detected as
@@ -18,6 +24,9 @@ import { formatAiProfileBodyContextForPrompt } from '../ai-profiles/body-context
  *   1. composes which pieces should actually be worn together
  *   2. builds a Gemini prompt that names those pieces and forbids
  *      incompatible layering (e.g. jeans on a dress)
+ *
+ * Item, wish (RENDER_WISH), and outfit try-on all call `buildTryOnPrompt`,
+ * so pose selection lives in one helper rather than three copies.
  */
 
 const ONE_PIECE_SUBCATEGORIES = new Set<ClothingSubcategory>([
@@ -133,6 +142,7 @@ export function composeOutfitTryOn(
 export function buildTryOnPrompt(
   composed: OutfitComposeResult,
   bodyContext?: AiProfileBodyContext,
+  pose: TryOnPose = selectTryOnPose(undefined),
 ): string {
   const bodyLines = formatAiProfileBodyContextForPrompt(bodyContext);
   const lines = [
@@ -176,6 +186,9 @@ export function buildTryOnPrompt(
     '- You may place the person in a cute, well-lit room in a house (bedroom, living room, or hallway) with soft natural window light.',
     '- Or keep a simple studio look. Either is fine.',
     '- Lighting on the clothes must match the scene.',
+    '',
+    ...buildTryOnPosePromptLines(pose),
+    '',
     'Return one full-body image. No text, logos, or watermarks.',
   );
 

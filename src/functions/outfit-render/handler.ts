@@ -48,6 +48,7 @@ import {
   type OutfitTryOnGarment,
 } from '../processing/outfit-context';
 import { runItemTryOn, runOutfitTryOn, runWishTryOn } from '../processing/try-on';
+import { selectTryOnPose, type TryOnPoseId } from '../processing/try-on-pose';
 
 /**
  * SQS worker for RENDER_OUTFIT (WARDROBE-47), RENDER_ITEM (WARDROBE-150),
@@ -435,7 +436,7 @@ async function setItemRender(
       keys.wardrobePk(job.wardrobeId),
       keys.itemSk(job.itemId),
       {
-        render,
+        render: withStoredPose(render),
         updatedAt: nowIso(),
         ...(renderHistory ? { renderHistory } : {}),
       },
@@ -677,7 +678,7 @@ async function setWishRender(
       keys.userPk(job.userId),
       keys.wishSk(job.wishId),
       {
-        render,
+        render: withStoredPose(render),
         updatedAt: nowIso(),
         ...(renderHistory ? { renderHistory } : {}),
       },
@@ -873,6 +874,19 @@ function outfitRender(item: DynamoItem): OutfitRender | undefined {
   return toOutfitRender(item.render);
 }
 
+/**
+ * WARDROBE-304 — pose id is stored on Dynamo `render` next to `renderId`.
+ * `toOutfitRender` does not copy it onto the Flutter DTO.
+ */
+function withStoredPose<T extends { renderId?: string }>(
+  render: T,
+): T & { poseId: TryOnPoseId } {
+  return {
+    ...render,
+    poseId: selectTryOnPose(render.renderId).id,
+  };
+}
+
 function shouldSkipCompletedRender(
   current: OutfitRender | undefined,
   currentRenderId: string | undefined,
@@ -918,7 +932,7 @@ async function setRender(
       keys.wardrobePk(job.wardrobeId),
       keys.outfitSk(job.outfitId),
       {
-        render,
+        render: withStoredPose(render),
         updatedAt: nowIso(),
         ...(renderHistory ? { renderHistory } : {}),
       },

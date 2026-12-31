@@ -28,6 +28,10 @@ import {
   personImageLabel,
   type OutfitTryOnGarment,
 } from './outfit-context';
+import {
+  buildTryOnPosePromptLines,
+  selectTryOnPose,
+} from './try-on-pose';
 import { AiProfileBodyContext } from '../../shared/types';
 import { isEmptyAiProfileBodyContext } from '../ai-profiles/body-context';
 
@@ -37,8 +41,10 @@ export const DEFAULT_GEMINI_MODEL = DEFAULT_GEMINI_TRY_ON_MODEL;
 export { geminiGenerateContentUrl };
 export type { OutfitTryOnGarment };
 
-const TRY_ON_PROMPT =
-  'Generate a NEW photorealistic fashion photograph of this person wearing the garments. The person image is identity only. Reconstruct each garment on the body with realistic drape. Do not overlay or paste garment images onto the person photo. A cute indoor room is optional. Return one full-body image.';
+const TRY_ON_PROMPT = [
+  'Generate a NEW photorealistic fashion photograph of this person wearing the garments. The person image is identity only. Reconstruct each garment on the body with realistic drape. Do not overlay or paste garment images onto the person photo. A cute indoor room is optional. Return one full-body image.',
+  ...buildTryOnPosePromptLines(selectTryOnPose(undefined)),
+].join('\n');
 
 export interface TryOnImage {
   label: string;
@@ -157,6 +163,7 @@ export async function runOutfitTryOn(
       garmentImages: input.garmentImages,
       profileBody: input.profileBody,
       mainImageKey: input.mainImageKey,
+      renderId: input.renderId,
     },
     deps,
   );
@@ -187,6 +194,7 @@ export async function runWishTryOn(
       garmentImages: input.garmentImages,
       profileBody: input.profileBody,
       mainImageKey: input.mainImageKey,
+      renderId: input.renderId,
     },
     deps,
   );
@@ -218,6 +226,7 @@ export async function runItemTryOn(
       garmentImages: input.garmentImages,
       profileBody: input.profileBody,
       mainImageKey: input.mainImageKey,
+      renderId: input.renderId,
     },
     deps,
   );
@@ -235,6 +244,7 @@ async function runTryOnRender(
     garmentImages: OutfitTryOnGarment[];
     profileBody?: AiProfileBodyContext;
     mainImageKey?: string;
+    renderId?: string;
   },
   deps: TryOnDeps = {},
 ): Promise<string> {
@@ -252,11 +262,13 @@ async function runTryOnRender(
   }
 
   const composed = composeOutfitTryOn(input.garmentImages);
+  const pose = selectTryOnPose(input.renderId);
   const prompt = buildTryOnPrompt(
     composed,
     isEmptyAiProfileBodyContext(input.profileBody)
       ? undefined
       : input.profileBody,
+    pose,
   );
   if (composed.worn.length === 0) {
     throw new PermanentProcessingError(input.emptyWornMessage);
@@ -300,6 +312,7 @@ async function runTryOnRender(
     garments: input.garmentImages.length,
     wornGarments: composed.worn.length,
     omittedGarments: composed.omitted.length,
+    poseId: pose.id,
   });
 
   return input.imageKey;

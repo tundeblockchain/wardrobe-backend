@@ -1,5 +1,12 @@
 import { PermanentProcessingError, RetryableProcessingError } from '../../src/functions/processing/errors';
 import {
+  matchingTryOnPoses,
+  selectTryOnPose,
+  TRY_ON_POSE_NEGATIVE_INSTRUCTION,
+  TRY_ON_POSE_SHARED_FRAMING,
+  TRY_ON_POSES,
+} from '../../src/functions/processing/try-on-pose';
+import {
   createGeminiTryOnClient,
   DEFAULT_GEMINI_MODEL,
   geminiGenerateContentUrl,
@@ -9,6 +16,7 @@ import {
   runOutfitTryOn,
   runWishTryOn,
   selectTryOnProfileImageKeys,
+  type TryOnClient,
 } from '../../src/functions/processing/try-on';
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
@@ -21,6 +29,43 @@ const OUTFIT_ID = 'outfit_xyz123ab';
 const PROFILE_KEY = 'shared/ai-profiles/generic/alex/front.png';
 const GARMENT_KEY = `users/${USER_ID}/items/item_top123abcd/processed.png`;
 const RENDER_KEY = `users/${USER_ID}/outfits/${OUTFIT_ID}/render.png`;
+
+function expectSeededFashionPose(prompt: string, seed?: string): void {
+  const hits = matchingTryOnPoses(prompt);
+  expect(hits).toHaveLength(1);
+  if (seed !== undefined) {
+    expect(hits[0]?.id).toBe(selectTryOnPose(seed).id);
+  }
+  expect(prompt).toContain(TRY_ON_POSE_SHARED_FRAMING);
+  expect(prompt).toMatch(/20-30 degrees/);
+  expect(prompt).toContain('head to feet');
+  expect(prompt).toContain(TRY_ON_POSE_NEGATIVE_INSTRUCTION);
+}
+
+function capturingTryOnClient(): {
+  client: TryOnClient;
+  prompt: () => string;
+} {
+  let renderedPrompt = '';
+  return {
+    client: {
+      async render(_images, prompt) {
+        renderedPrompt = prompt ?? '';
+        return PNG;
+      },
+    },
+    prompt: () => renderedPrompt,
+  };
+}
+
+function jpegStore() {
+  return {
+    async getObject() {
+      return { bytes: JPEG, contentType: 'image/jpeg' };
+    },
+    async putObject() {},
+  };
+}
 
 function geminiImageResponse(data = PNG_BASE64): string {
   return JSON.stringify({
@@ -221,6 +266,24 @@ describe('runWishTryOn', () => {
     expect(imageKey).toBe(uniqueKey);
     expect(puts).toEqual([uniqueKey]);
   });
+
+  it('sends one seeded fashion pose in the Gemini prompt (WARDROBE-304)', async () => {
+    const capture = capturingTryOnClient();
+    const renderId = 'rend_wish01abcd';
+
+    await runWishTryOn(
+      {
+        userId: USER_ID,
+        wishId: WISH_ID,
+        profileImageKeys: [PROFILE_KEY],
+        garmentImages: [{ slot: 'OUTERWEAR', objectKey: GARMENT_KEY }],
+        renderId,
+      },
+      { store: jpegStore(), client: capture.client },
+    );
+
+    expectSeededFashionPose(capture.prompt(), renderId);
+  });
 });
 
 describe('runItemTryOn', () => {
@@ -258,6 +321,74 @@ describe('runItemTryOn', () => {
 
     expect(imageKey).toBe(uniqueKey);
     expect(puts).toEqual([uniqueKey]);
+  });
+
+  it('sends one seeded fashion pose in the Gemini prompt (WARDROBE-304)', async () => {
+    const capture = capturingTryOnClient();
+    const renderId = 'rend_item01abcd';
+
+    await runItemTryOn(
+      {
+        userId: USER_ID,
+        itemId: ITEM_ID,
+        profileImageKeys: [PROFILE_KEY],
+        garmentImages: [{ slot: 'TOP', objectKey: GARMENT_KEY }],
+        renderId,
+      },
+      { store: jpegStore(), client: capture.client },
+    );
+
+    expectSeededFashionPose(capture.prompt(), renderId);
+  });
+
+  it('uses the same pose for the same render id and spreads different ids', async () => {
+    const first = capturingTryOnClient();
+    const second = capturingTryOnClient();
+    const other = capturingTryOnClient();
+    const renderId = 'rend_item01abcd';
+    const otherId = 'rend_item99zzzz';
+    const base = {
+      userId: USER_ID,
+      itemId: ITEM_ID,
+      profileImageKeys: [PROFILE_KEY],
+      garmentImages: [{ slot: 'TOP' as const, objectKey: GARMENT_KEY }],
+    };
+
+    await runItemTryOn(
+      { ...base, renderId },
+      { store: jpegStore(), client: first.client },
+    );
+    await runItemTryOn(
+      { ...base, renderId },
+      { store: jpegStore(), client: second.client },
+    );
+    await runItemTryOn(
+      { ...base, renderId: otherId },
+      { store: jpegStore(), client: other.client },
+    );
+
+    expect(first.prompt()).toBe(second.prompt());
+    expectSeededFashionPose(first.prompt(), renderId);
+    expectSeededFashionPose(other.prompt(), otherId);
+
+    const seen = new Set<string>();
+    for (const pose of TRY_ON_POSES) {
+      const capture = capturingTryOnClient();
+      let seed = '';
+      for (let i = 0; i < 200; i += 1) {
+        seed = `rend_spread${pose.id}${i}`;
+        if (selectTryOnPose(seed).id === pose.id) {
+          break;
+        }
+      }
+      await runItemTryOn(
+        { ...base, renderId: seed },
+        { store: jpegStore(), client: capture.client },
+      );
+      expectSeededFashionPose(capture.prompt(), seed);
+      seen.add(matchingTryOnPoses(capture.prompt())[0]?.id ?? '');
+    }
+    expect(seen.size).toBe(TRY_ON_POSES.length);
   });
 });
 
@@ -376,6 +507,25 @@ describe('runOutfitTryOn (Gemini output)', () => {
     expect(renderedPrompt).toContain('do not put jeans on a dress');
     expect(renderedPrompt).toContain('Do not put jeans on a dress.');
     expect(renderedPrompt).toContain('Do not overlay, paste, collage, or composite');
+    expectSeededFashionPose(renderedPrompt);
+  });
+
+  it('sends one seeded fashion pose in the Gemini prompt (WARDROBE-304)', async () => {
+    const capture = capturingTryOnClient();
+    const renderId = 'rend_outf01abcd';
+
+    await runOutfitTryOn(
+      {
+        userId: USER_ID,
+        outfitId: OUTFIT_ID,
+        profileImageKeys: [PROFILE_KEY],
+        garmentImages: [{ slot: 'TOP', objectKey: GARMENT_KEY }],
+        renderId,
+      },
+      { store: jpegStore(), client: capture.client },
+    );
+
+    expectSeededFashionPose(capture.prompt(), renderId);
   });
 
   it('includes AI profile body context in the Gemini prompt and omits empty fields', async () => {
