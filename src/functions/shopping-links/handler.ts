@@ -1,12 +1,13 @@
 import { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { getUserId } from '../../shared/auth';
-import { getOwnedItem, keys, queryByPk } from '../../shared/dynamodb';
+import { getOwnedItem, getOwnedWish, keys, queryByPk } from '../../shared/dynamodb';
 import { Errors } from '../../shared/errors';
 import { errorResponse, ok, routeKey } from '../../shared/http';
 import {
   DynamoItem,
   HomeShoppingLinksResponse,
   ItemShoppingLinksResponse,
+  WishShoppingLinksResponse,
 } from '../../shared/types';
 import {
   ShoppingLinksPipelineDeps,
@@ -19,10 +20,12 @@ export interface ShoppingLinksHandlerDeps extends ShoppingLinksPipelineDeps {}
 
 /**
  * GET /wardrobes/{wardrobeId}/items/{itemId}/shopping-links
+ * GET /wishlist/{wishId}/shopping-links
  * GET /shopping-links?limit=5&linksPerItem=8
  *
- * Owner-only. Not entitlement-gated (WARDROBE-96). Free / Basic / Premium
- * may call. Identity comes from the Firebase authorizer.
+ * Owner-only. Not entitlement-gated (WARDROBE-96 / WARDROBE-302).
+ * Free / Basic / Premium may call. Identity comes from the Firebase
+ * authorizer.
  */
 export async function handler(
   event: APIGatewayProxyEventV2,
@@ -42,6 +45,9 @@ export async function handleShoppingLinks(
     }
 
     const key = routeKey(event);
+    if (isWishShoppingRoute(key, event.rawPath)) {
+      return ok(await wishShoppingLinks(userId, event, deps));
+    }
     if (isItemShoppingRoute(key, event.rawPath)) {
       return ok(await itemShoppingLinks(userId, event, deps));
     }
@@ -53,6 +59,28 @@ export async function handleShoppingLinks(
   } catch (error) {
     return errorResponse(error);
   }
+}
+
+async function wishShoppingLinks(
+  userId: string,
+  event: APIGatewayProxyEventV2,
+  deps: ShoppingLinksHandlerDeps,
+): Promise<WishShoppingLinksResponse> {
+  const wishId = event.pathParameters?.wishId?.trim();
+  if (!wishId) {
+    throw Errors.validation('wishId is required.');
+  }
+
+  const query = parseShoppingLinksQuery(event.queryStringParameters, {
+    includeLimit: false,
+  });
+  const wish = await getOwnedWish(userId, wishId);
+  return resolveItemShoppingLinks(
+    userId,
+    shoppingSourceFromWish(wish),
+    query.linksPerItem,
+    deps,
+  );
 }
 
 async function itemShoppingLinks(
@@ -130,6 +158,21 @@ function compareItemsNewestFirst(left: DynamoItem, right: DynamoItem): number {
   const rightStamp = right.updatedAt || right.createdAt || '';
   const leftStamp = left.updatedAt || left.createdAt || '';
   return rightStamp.localeCompare(leftStamp);
+}
+
+function shoppingSourceFromWish(wish: DynamoItem): DynamoItem {
+  return {
+    ...wish,
+    itemId: String(wish.wishId),
+    wardrobeId: '',
+  };
+}
+
+function isWishShoppingRoute(key: string, rawPath: string): boolean {
+  return (
+    key.includes('/wishlist/{wishId}/shopping-links') ||
+    /\/wishlist\/[^/]+\/shopping-links$/.test(rawPath)
+  );
 }
 
 function isItemShoppingRoute(key: string, rawPath: string): boolean {

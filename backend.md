@@ -1294,14 +1294,15 @@ GET /wardrobes/{wardrobeId}/recommendations
 
 Owner-only. Paid tiers (Basic and Premium) only (WARDROBE-229 / WARDROBE-233 / WARDROBE-235). Free is `403 ENTITLEMENT_AI_REQUIRED` with the existing envelope. Returns suggested outfits as `{ recommendations: [ { name?, items: [{ itemId, slot }] } ] }`. Does not persist outfits. Basic and Premium are not product-capped; leftover `outfitSuggestionCap` / `OUTFIT_SUGGESTION_CAP` and `outfitSuggestionCapBasic` / `OUTFIT_SUGGESTION_CAP_BASIC` values are ignored. An internal non-tier safety ceiling (`MAX_OUTFIT_SUGGESTIONS_PER_RESPONSE` = 256) keeps a single Lambda body bounded. There is no per-day or per-month usage counter.
 
-### Related shopping links (WARDROBE-96)
+### Related shopping links (WARDROBE-96 / WARDROBE-302)
 
 ```http
 GET /wardrobes/{wardrobeId}/items/{itemId}/shopping-links
+GET /wishlist/{wishId}/shopping-links
 GET /shopping-links?limit=5&linksPerItem=8
 ```
 
-Owner-only. Not entitlement-gated. See README “Related shopping links (WARDROBE-96)” for the Flutter WARDROBE-95 contract. Bright Data SERP request shape (WARDROBE-98): `POST /request` with `format: "json"` and Google Shopping `tbm=shop` + `brd_json=json`.
+Owner-only. Not entitlement-gated. See README “Related shopping links (WARDROBE-96 / WARDROBE-302)” for the Flutter WARDROBE-95 / WARDROBE-303 contract. Wish-scoped JSON matches the item-scoped object so the Flutter parser is reused. Bright Data SERP request shape (WARDROBE-98): `POST /request` with `format: "json"` and Google Shopping `tbm=shop` + `brd_json=json`.
 
 ### Billing
 
@@ -1324,6 +1325,7 @@ POST   /wishlist
 GET    /wishlist/{wishId}
 PATCH  /wishlist/{wishId}
 DELETE /wishlist/{wishId}
+GET    /wishlist/{wishId}/shopping-links
 POST   /wishlist/uploads
 POST   /wishlist/{wishId}/acquire
 POST   /wishlist/{wishId}/render

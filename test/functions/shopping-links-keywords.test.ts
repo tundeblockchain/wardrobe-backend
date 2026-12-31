@@ -112,6 +112,37 @@ describe('item metadata + preferred image key', () => {
     ).toBe('users/uid/uploads/photo.jpg');
   });
 
+  it('uses wish name, category, and originalKey the same way as an item', () => {
+    const wish: DynamoItem = {
+      PK: 'USER#uid',
+      SK: 'WISH#wish_1',
+      entityType: 'WISH',
+      userId: 'uid',
+      wishId: 'wish_1',
+      itemId: 'wish_1',
+      wardrobeId: '',
+      name: 'Navy zip hoodie',
+      category: 'TOP',
+      subcategory: 'HOODIE',
+      originalKey: 'users/uid/wishlist/uploads/hoodie.jpg',
+      createdAt: '2026-12-31T00:00:00.000Z',
+      updatedAt: '2026-12-31T00:00:00.000Z',
+    };
+    expect(itemMetadataForKeywords(wish)).toEqual({
+      name: 'Navy zip hoodie',
+      category: 'TOP',
+      subcategory: 'HOODIE',
+      colours: undefined,
+      brand: undefined,
+    });
+    expect(preferredItemImageKey(wish)).toBe(
+      'users/uid/wishlist/uploads/hoodie.jpg',
+    );
+    expect(
+      preferredItemImageKey({ ...wish, originalKey: undefined }),
+    ).toBeUndefined();
+  });
+
   it('falls back to AI detections when user fields are missing', () => {
     expect(
       itemMetadataForKeywords(

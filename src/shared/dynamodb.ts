@@ -80,9 +80,12 @@ export const keys = {
   deletionSk: 'DELETION',
   /**
    * WARDROBE-96 related-shopping cache (24h Dynamo TTL on `ttl`).
-   * One row per owned item; fingerprint mismatch or expiry is a miss.
+   * Item rows: `SHOPPING#{itemId}`. Wish rows (WARDROBE-302): pass
+   * `WISH#{wishId}` so SK is `SHOPPING#WISH#{wishId}` and never collides
+   * with an item cache row. Fingerprint mismatch or expiry is a miss.
    */
   shoppingCacheSk: (itemId: string) => `SHOPPING#${itemId}`,
+  shoppingWishCacheSk: (wishId: string) => `SHOPPING#WISH#${wishId}`,
   shoppingCacheSkPrefix: 'SHOPPING#',
   /** WARDROBE-114 durable job-done inbox (30-day TTL on `ttl`). */
   eventSk: (eventId: string) => `EVENT#${eventId}`,

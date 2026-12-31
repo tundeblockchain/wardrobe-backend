@@ -610,6 +610,14 @@ export interface ShoppingLinksItemResult {
 /** `GET /wardrobes/{wardrobeId}/items/{itemId}/shopping-links` */
 export type ItemShoppingLinksResponse = ShoppingLinksItemResult;
 
+/**
+ * `GET /wishlist/{wishId}/shopping-links` (WARDROBE-302).
+ * Same JSON object as {@link ItemShoppingLinksResponse} so Flutter
+ * WARDROBE-303 reuses the item parser. `itemId` is the `wishId`.
+ * `wardrobeId` is `""` — a wish does not belong to a wardrobe.
+ */
+export type WishShoppingLinksResponse = ItemShoppingLinksResponse;
+
 /** `GET /shopping-links` — mixed recent items across the caller’s wardrobes. */
 export interface HomeShoppingLinksResponse {
   items: ShoppingLinksItemResult[];

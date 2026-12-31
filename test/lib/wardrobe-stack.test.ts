@@ -1022,11 +1022,15 @@ describe('WardrobeStack foundation (WARDROBE-4)', () => {
     }
   });
 
-  test('shopping-links routes are owner-auth and use dedicated secrets (WARDROBE-96)', () => {
+  test('shopping-links routes are owner-auth and use dedicated secrets (WARDROBE-96 / WARDROBE-302)', () => {
     const routes = Object.values(
       template.findResources('AWS::ApiGatewayV2::Route'),
     ) as Array<{
-      Properties: { RouteKey: string; AuthorizationType?: string };
+      Properties: {
+        RouteKey: string;
+        AuthorizationType?: string;
+        Target?: string;
+      };
     }>;
     const itemRoute = routes.find(
       (route) =>
@@ -1036,8 +1040,14 @@ describe('WardrobeStack foundation (WARDROBE-4)', () => {
     const homeRoute = routes.find(
       (route) => route.Properties.RouteKey === 'GET /shopping-links',
     );
+    const wishRoute = routes.find(
+      (route) =>
+        route.Properties.RouteKey === 'GET /wishlist/{wishId}/shopping-links',
+    );
     expect(itemRoute?.Properties.AuthorizationType).toBe('CUSTOM');
     expect(homeRoute?.Properties.AuthorizationType).toBe('CUSTOM');
+    expect(wishRoute?.Properties.AuthorizationType).toBe('CUSTOM');
+    expect(wishRoute?.Properties.Target).toEqual(itemRoute?.Properties.Target);
 
     template.hasResourceProperties('AWS::SecretsManager::Secret', {
       Name: 'wardrobe/dev/openai-shopping',
@@ -1615,6 +1625,7 @@ describe('WardrobeStack foundation (WARDROBE-4)', () => {
       'GET /wishlist/{wishId}',
       'PATCH /wishlist/{wishId}',
       'DELETE /wishlist/{wishId}',
+      'GET /wishlist/{wishId}/shopping-links',
       'POST /wishlist/{wishId}/acquire',
       'GET /wishlist/{wishId}/render',
       'POST /wishlist/{wishId}/render',
