@@ -24,6 +24,14 @@ export function storedReferencePhotoKeys(item: DynamoItem): string[] {
 }
 
 /**
+ * Which garment photos try-on sends to Gemini (WARDROBE-307).
+ *
+ * - `all`: item and wish try-on — every ordered original, cover first.
+ * - `cover`: outfit try-on — one image per garment (the cover / first key).
+ */
+export type TryOnPhotoMode = 'cover' | 'all';
+
+/**
  * Stable fingerprint of ordered reference photos. Changing order or
  * membership must not reuse a try-on or shopping cache entry.
  */
@@ -31,12 +39,31 @@ export function referencePhotoCacheKey(item: DynamoItem): string {
   return storedReferencePhotoKeys(item).join('\n');
 }
 
+/**
+ * Fingerprint of the photos actually sent to Gemini. Outfit renders use
+ * `cover` so reordering a non-cover photo does not invalidate the cache.
+ */
 export function tryOnPhotoCacheKey(
   garments: Array<{ objectKey: string; extraObjectKeys?: string[] }>,
+  mode: TryOnPhotoMode = 'all',
 ): string {
   return garments
-    .flatMap((garment) => garmentReferenceObjectKeys(garment))
+    .flatMap((garment) => garmentTryOnObjectKeys(garment, mode))
     .join('\n');
+}
+
+export function garmentTryOnObjectKeys(
+  garment: {
+    objectKey: string;
+    extraObjectKeys?: string[];
+  },
+  mode: TryOnPhotoMode = 'all',
+): string[] {
+  if (mode === 'cover') {
+    const cover = garment.objectKey.trim();
+    return cover ? [cover] : [];
+  }
+  return garmentReferenceObjectKeys(garment);
 }
 
 export function garmentReferenceObjectKeys(garment: {

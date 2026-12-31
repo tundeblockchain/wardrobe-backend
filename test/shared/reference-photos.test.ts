@@ -71,6 +71,41 @@ describe('reference photos (WARDROBE-306)', () => {
     expect(tryOnCoverFirst).not.toBe(tryOnBackFirst);
   });
 
+  it('keys outfit try-on cache on covers only (WARDROBE-307)', () => {
+    const front = 'users/uid/uploads/front.jpg';
+    const back = 'users/uid/uploads/back.jpg';
+    const detail = 'users/uid/uploads/detail.jpg';
+    const coverWithExtras = tryOnPhotoCacheKey(
+      [{ objectKey: front, extraObjectKeys: [back, detail] }],
+      'cover',
+    );
+    const extrasReordered = tryOnPhotoCacheKey(
+      [{ objectKey: front, extraObjectKeys: [detail, back] }],
+      'cover',
+    );
+    const coverChanged = tryOnPhotoCacheKey(
+      [{ objectKey: back, extraObjectKeys: [front, detail] }],
+      'cover',
+    );
+
+    expect(coverWithExtras).toBe(front);
+    expect(extrasReordered).toBe(front);
+    expect(coverWithExtras).toBe(extrasReordered);
+    expect(coverChanged).toBe(back);
+    expect(coverChanged).not.toBe(coverWithExtras);
+
+    const itemAndWishFullList = tryOnPhotoCacheKey([
+      { objectKey: front, extraObjectKeys: [back, detail] },
+    ]);
+    const itemAndWishReordered = tryOnPhotoCacheKey([
+      { objectKey: front, extraObjectKeys: [detail, back] },
+    ]);
+    expect(itemAndWishFullList).toBe(`${front}\n${back}\n${detail}`);
+    expect(itemAndWishReordered).toBe(`${front}\n${detail}\n${back}`);
+    expect(itemAndWishFullList).not.toBe(itemAndWishReordered);
+    expect(itemAndWishFullList).not.toBe(coverWithExtras);
+  });
+
   it('does not delete keys that are still in use', () => {
     expect(
       droppedPhotoKeys(

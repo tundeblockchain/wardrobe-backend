@@ -194,10 +194,13 @@ describe('runOutfitTryOn', () => {
     expect(puts).toEqual([{ key: RENDER_KEY, type: 'image/png' }]);
   });
 
-  it('sends every garment photo as a Gemini reference (WARDROBE-306)', async () => {
-    const cover = `users/${USER_ID}/uploads/tee-front.jpg`;
-    const back = `users/${USER_ID}/uploads/tee-back.jpg`;
+  it('sends only the cover photo per garment even when extras exist (WARDROBE-307)', async () => {
+    const topCover = `users/${USER_ID}/uploads/tee-front.jpg`;
+    const topBack = `users/${USER_ID}/uploads/tee-back.jpg`;
+    const bottomCover = `users/${USER_ID}/uploads/jeans-front.jpg`;
+    const bottomBack = `users/${USER_ID}/uploads/jeans-back.jpg`;
     const gets: string[] = [];
+    let labels: string[] = [];
 
     await runOutfitTryOn(
       {
@@ -207,10 +210,17 @@ describe('runOutfitTryOn', () => {
         garmentImages: [
           {
             slot: 'TOP',
-            objectKey: cover,
-            extraObjectKeys: [back],
+            objectKey: topCover,
+            extraObjectKeys: [topBack],
             category: 'TOP',
             name: 'Tee',
+          },
+          {
+            slot: 'BOTTOM',
+            objectKey: bottomCover,
+            extraObjectKeys: [bottomBack],
+            category: 'BOTTOM',
+            name: 'Jeans',
           },
         ],
       },
@@ -223,14 +233,19 @@ describe('runOutfitTryOn', () => {
           async putObject() {},
         },
         client: {
-          async render() {
+          async render(images) {
+            labels = images.map((image) => image.label);
             return PNG;
           },
         },
       },
     );
 
-    expect(gets).toEqual([PROFILE_KEY, cover, back]);
+    expect(gets).toEqual([PROFILE_KEY, topCover, bottomCover]);
+    expect(gets).not.toContain(topBack);
+    expect(gets).not.toContain(bottomBack);
+    expect(labels.filter((label) => label.includes('Garment'))).toHaveLength(2);
+    expect(labels.some((label) => label.includes('photo '))).toBe(false);
   });
 
   it('writes a unique renders/{renderId}.png key so earlier try-ons are kept', async () => {
