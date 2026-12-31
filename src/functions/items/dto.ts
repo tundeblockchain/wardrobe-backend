@@ -1,4 +1,5 @@
 import { logger } from '../../shared/logger';
+import { toReferencePhotoDtos } from '../../shared/reference-photos';
 import { createPresignedGetUrl } from '../../shared/s3';
 import {
   ClothingCategory,
@@ -86,6 +87,11 @@ export async function toClothingItem(item: DynamoItem): Promise<ClothingItem> {
   );
   if (processedImageUrl) {
     dto.processedImageUrl = processedImageUrl;
+  }
+
+  const images = await toReferencePhotoDtos(item);
+  if (images) {
+    dto.images = images;
   }
 
   const render = toOutfitRender(item.render);

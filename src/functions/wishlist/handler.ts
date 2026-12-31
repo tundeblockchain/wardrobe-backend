@@ -12,6 +12,13 @@ import {
 } from '../../shared/dynamodb';
 import { Errors } from '../../shared/errors';
 import {
+  droppedPhotoKeys,
+  photoObjectKeysToDelete,
+  referencePhotoAttributeUpdates,
+  sameReferencePhotoKeys,
+  storedReferencePhotoKeys,
+} from '../../shared/reference-photos';
+import {
   accepted,
   created,
   errorResponse,
@@ -24,12 +31,14 @@ import {
 import { newItemId, newUploadId, newWishId, nowIso } from '../../shared/ids';
 import { logger } from '../../shared/logger';
 import {
+  assertObjectsExist,
   assertUploadContentLength,
   copyObject,
   createPresignedPutUrl,
   deleteObjectBestEffort,
   extensionForContentType,
   extensionFromObjectKey,
+  itemMediaPrefix,
   itemOriginalObjectKey,
   normalizeContentType,
   wishlistMediaPrefix,
@@ -55,6 +64,7 @@ import {
   requireCategory,
   requireNonEmptyString,
   requireOwnedImageKey,
+  requireOwnedImageKeys,
   requireOwnedWishRenderKey,
 } from '../../shared/validation';
 import {
@@ -159,6 +169,16 @@ export async function handler(
       throw Errors.validation(`Unsupported method: ${method}`);
     }
 
+    if (isWishImagesRoute(key, path)) {
+      if (method !== 'PUT') {
+        throw Errors.validation(`Unsupported method: ${method}`);
+      }
+      const wishId = requirePathParam(event, 'wishId');
+      return ok(
+        await replaceWishImages(userId, wishId, parseJsonBody(event)),
+      );
+    }
+
     const wishId = event.pathParameters?.wishId?.trim();
 
     if (!wishId) {
@@ -217,6 +237,13 @@ function isWishRenderRoute(key: string, path: string): boolean {
     (key.includes('/wishlist/{wishId}/render') &&
       !key.includes('/wishlist/{wishId}/renders')) ||
     /\/wishlist\/[^/]+\/render\/?$/.test(path)
+  );
+}
+
+function isWishImagesRoute(key: string, path: string): boolean {
+  return (
+    key.includes('/wishlist/{wishId}/images') ||
+    /\/wishlist\/[^/]+\/images\/?$/.test(path)
   );
 }
 
@@ -321,7 +348,7 @@ async function updateWish(
   const existing = await getOwnedWish(userId, wishId);
   const updates: Record<string, unknown> = {};
   const remove: string[] = [];
-  let staleImageKey: string | undefined;
+  const staleImageKeys: string[] = [];
 
   if (body.name !== undefined) {
     updates.name = requireNonEmptyString(body.name, 'name', WISH_NAME_MAX);
@@ -363,19 +390,26 @@ async function updateWish(
     const raw =
       typeof body.imageKey === 'string' ? body.imageKey.trim() : body.imageKey;
     if (raw === undefined || raw === null || raw === '') {
-      const current = wishOriginalKey(existing);
-      if (current) {
-        staleImageKey = current;
-      }
+      staleImageKeys.push(...photoObjectKeysToDelete(existing));
       remove.push('originalKey');
+      remove.push('imageKeys');
     } else {
       const imageKey = requireOwnedImageKey(raw, userId);
       const current = wishOriginalKey(existing);
       if (imageKey !== current) {
         updates.originalKey = imageKey;
-        if (current) {
-          staleImageKey = current;
+        if (current && current !== imageKey) {
+          staleImageKeys.push(current);
         }
+        const extras = storedReferencePhotoKeys(existing).filter(
+          (key) => key !== current && key !== imageKey,
+        );
+        const photoAttrs = referencePhotoAttributeUpdates([
+          imageKey,
+          ...extras,
+        ]);
+        Object.assign(updates, photoAttrs.updates);
+        remove.push(...photoAttrs.remove);
       }
     }
   }
@@ -384,27 +418,60 @@ async function updateWish(
     throw Errors.validation('At least one field is required.');
   }
 
+  const uniqueRemove = [...new Set(remove)];
   const updated = await updateAttributes(
     keys.userPk(userId),
     keys.wishSk(wishId),
     { ...updates, updatedAt: nowIso() },
-    remove.length > 0 ? { remove } : undefined,
+    uniqueRemove.length > 0 ? { remove: uniqueRemove } : undefined,
   );
 
-  if (staleImageKey) {
-    await deleteObjectBestEffort(staleImageKey);
+  if (staleImageKeys.length > 0) {
+    await Promise.all(
+      staleImageKeys.map((objectKey) => deleteObjectBestEffort(objectKey)),
+    );
   }
 
+  return toWishDto(updated);
+}
+
+async function replaceWishImages(
+  userId: string,
+  wishId: string,
+  body: { keys?: unknown },
+): Promise<Wish> {
+  const photoKeys = requireOwnedImageKeys(body.keys, userId);
+  const existing = await getOwnedWish(userId, wishId);
+  const currentKeys = storedReferencePhotoKeys(existing);
+  if (sameReferencePhotoKeys(currentKeys, photoKeys)) {
+    return toWishDto(existing);
+  }
+
+  await assertObjectsExist(photoKeys);
+
+  const photoAttrs = referencePhotoAttributeUpdates(photoKeys);
+  const updated = await updateAttributes(
+    keys.userPk(userId),
+    keys.wishSk(wishId),
+    { ...photoAttrs.updates, updatedAt: nowIso() },
+    photoAttrs.remove.length > 0
+      ? { remove: photoAttrs.remove }
+      : undefined,
+  );
+
+  const staleKeys = droppedPhotoKeys(currentKeys, photoKeys);
+  await Promise.all(staleKeys.map((objectKey) => deleteObjectBestEffort(objectKey)));
   return toWishDto(updated);
 }
 
 async function removeWish(userId: string, wishId: string): Promise<void> {
   const existing = await getOwnedWish(userId, wishId);
   await deleteItem(keys.userPk(userId), keys.wishSk(wishId));
-  const originalKey = wishOriginalKey(existing);
-  if (originalKey) {
-    await deleteObjectBestEffort(originalKey);
-  }
+  await Promise.all(
+    photoObjectKeysToDelete(existing).map((objectKey) =>
+      deleteObjectBestEffort(objectKey),
+    ),
+  );
   await deleteWishRenderMedia(userId, wishId);
 }
 
@@ -492,6 +559,32 @@ async function acquireWish(
       ? optionalSubcategory(wish.subcategory)
       : undefined;
 
+  const extraSourceKeys = storedReferencePhotoKeys(wish).filter(
+    (key) => key !== originalKey,
+  );
+  const extraDestKeys: string[] = [];
+
+  try {
+    for (let index = 0; index < extraSourceKeys.length; index += 1) {
+      const sourceKey = extraSourceKeys[index];
+      const destinationExtraKey = `${itemMediaPrefix(userId, itemId)}photo-${index + 1}.${extensionFromObjectKey(sourceKey)}`;
+      await copyObject({
+        sourceKey,
+        destinationKey: destinationExtraKey,
+      });
+      extraDestKeys.push(destinationExtraKey);
+      copiedKeys.push(destinationExtraKey);
+    }
+  } catch (error) {
+    await Promise.all(copiedKeys.map((key) => deleteObjectBestEffort(key)));
+    logger.error('Failed to copy wish extra photos for acquire', {
+      wishId,
+      itemId,
+      error: error instanceof Error ? error.message : 'unknown',
+    });
+    throw Errors.internal('Wish photos could not be copied.');
+  }
+
   const item = buildNewClothingItem(
     {
       userId,
@@ -504,6 +597,9 @@ async function acquireWish(
     },
     enqueueAi,
   );
+  if (extraDestKeys.length > 0) {
+    item.imageKeys = [destinationKey, ...extraDestKeys];
+  }
   if (wishRenders.render) {
     item.render = wishRenders.render;
   }
@@ -542,9 +638,11 @@ async function acquireWish(
     }
   }
 
-  if (originalKey !== destinationKey) {
-    await deleteObjectBestEffort(originalKey);
-  }
+  await Promise.all(
+    storedReferencePhotoKeys(wish)
+      .filter((key) => !copiedKeys.includes(key))
+      .map((key) => deleteObjectBestEffort(key)),
+  );
   await deleteWishRenderMedia(userId, wishId);
 
   return toClothingItem(item);

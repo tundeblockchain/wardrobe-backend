@@ -1,3 +1,4 @@
+import { storedReferencePhotoKeys } from '../../shared/reference-photos';
 import {
   AiProfileBodyContext,
   CLOTHING_CATEGORIES,
@@ -54,6 +55,11 @@ const TOP_SUBCATEGORIES = new Set<ClothingSubcategory>([
 export interface OutfitTryOnGarment {
   slot: string;
   objectKey: string;
+  /**
+   * WARDROBE-306 — extra original photos of this same garment (back,
+   * close-ups), in display order after the cover `objectKey`.
+   */
+  extraObjectKeys?: string[];
   category?: ClothingCategory;
   subcategory?: string;
   name?: string;
@@ -87,6 +93,12 @@ export function garmentFromClothingItem(
   }
   if (name) {
     garment.name = name;
+  }
+  const extras = storedReferencePhotoKeys(item).filter(
+    (key) => key !== objectKey,
+  );
+  if (extras.length > 0) {
+    garment.extraObjectKeys = extras;
   }
   return garment;
 }

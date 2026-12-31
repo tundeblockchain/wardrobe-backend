@@ -496,6 +496,7 @@ GET    /wardrobes/{wardrobeId}/items
 GET    /wardrobes/{wardrobeId}/items/{itemId}
 GET    /items/{itemId}
 PATCH  /wardrobes/{wardrobeId}/items/{itemId}
+PUT    /wardrobes/{wardrobeId}/items/{itemId}/images
 DELETE /wardrobes/{wardrobeId}/items/{itemId}
 POST   /wardrobes/{wardrobeId}/items/{itemId}/reprocess
 POST   /wardrobes/{wardrobeId}/items/{itemId}/move
@@ -1263,6 +1264,7 @@ GET    /wardrobes/{wardrobeId}/items
 GET    /wardrobes/{wardrobeId}/items/{itemId}
 GET    /items/{itemId}
 PATCH  /wardrobes/{wardrobeId}/items/{itemId}
+PUT    /wardrobes/{wardrobeId}/items/{itemId}/images
 DELETE /wardrobes/{wardrobeId}/items/{itemId}
 POST   /wardrobes/{wardrobeId}/items/{itemId}/reprocess
 POST   /wardrobes/{wardrobeId}/items/{itemId}/move
@@ -1324,6 +1326,7 @@ GET    /wishlist
 POST   /wishlist
 GET    /wishlist/{wishId}
 PATCH  /wishlist/{wishId}
+PUT    /wishlist/{wishId}/images
 DELETE /wishlist/{wishId}
 GET    /wishlist/{wishId}/shopping-links
 POST   /wishlist/uploads

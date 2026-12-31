@@ -20,6 +20,7 @@ import {
   ClothingCategory,
   ClothingColour,
   ClothingSubcategory,
+  MAX_REFERENCE_PHOTOS,
   OutfitItem,
   OutfitSlot,
   WishPrice,
@@ -411,6 +412,37 @@ export function requireOwnedImageKey(
   }
 
   return imageKey;
+}
+
+/**
+ * WARDROBE-306 — `PUT .../images` body `{ keys: string[] }`.
+ * 1 to 5 owned keys, no duplicates, display order, first is the cover.
+ */
+export function requireOwnedImageKeys(
+  value: unknown,
+  userId: string,
+  field = 'keys',
+): string[] {
+  if (!Array.isArray(value)) {
+    throw Errors.validation(`${field} must be an array of strings.`);
+  }
+  if (value.length < 1 || value.length > MAX_REFERENCE_PHOTOS) {
+    throw Errors.validation(
+      `${field} must contain between 1 and ${MAX_REFERENCE_PHOTOS} entries.`,
+    );
+  }
+
+  const keys = value.map((entry, index) =>
+    requireOwnedImageKey(entry, userId, `${field}[${index}]`),
+  );
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (seen.has(key)) {
+      throw Errors.validation(`${field} must not contain duplicates.`);
+    }
+    seen.add(key);
+  }
+  return keys;
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   DeleteObjectCommand,
   DeleteObjectsCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
@@ -297,6 +298,49 @@ export function outfitRenderObjectKey(
     return `users/${uid}/outfits/${id}/renders/${entryId}.png`;
   }
   return `users/${uid}/outfits/${id}/render.png`;
+}
+
+function isS3NotFound(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const named = error as {
+    name?: unknown;
+    $metadata?: { httpStatusCode?: unknown };
+  };
+  if (named.name === 'NotFound' || named.name === 'NoSuchKey') {
+    return true;
+  }
+  return named.$metadata?.httpStatusCode === 404;
+}
+
+/**
+ * WARDROBE-306 — HeadObject each key. Missing objects are 400; other S3
+ * failures propagate. Does not log object keys (they include the user id).
+ */
+export async function assertObjectsExist(objectKeys: string[]): Promise<void> {
+  await Promise.all(
+    objectKeys.map((objectKey, index) => assertObjectExists(objectKey, index)),
+  );
+}
+
+async function assertObjectExists(
+  objectKey: string,
+  index: number,
+): Promise<void> {
+  try {
+    await s3.send(
+      new HeadObjectCommand({
+        Bucket: bucketName(),
+        Key: objectKey,
+      }),
+    );
+  } catch (error) {
+    if (isS3NotFound(error)) {
+      throw Errors.validation(`keys[${index}] does not exist.`);
+    }
+    throw error;
+  }
 }
 
 /**

@@ -35,9 +35,11 @@ import {
   PermanentProcessingError,
   RetryableProcessingError,
 } from '../processing/errors';
+import { tryOnPhotoCacheKey } from '../../shared/reference-photos';
 import {
   appendSuccessfulRender,
   clothingItemImageKey,
+  renderPhotoCacheKey,
   renderRequestId,
   seedHistoryFromCurrentRender,
   toOutfitRender,
@@ -139,7 +141,15 @@ async function processOutfitJob(
 
   const current = outfitRender(outfit);
   const currentRenderId = renderRequestId(outfit.render);
-  if (shouldSkipCompletedRender(current, currentRenderId, job)) {
+  const storedPhotoCacheKey = renderPhotoCacheKey(outfit.render);
+  if (
+    shouldSkipCompletedRender(
+      current,
+      currentRenderId,
+      job,
+      storedPhotoCacheKey,
+    )
+  ) {
     logger.info('Outfit render already READY; skipping try-on', {
       outfitId: job.outfitId,
       wardrobeId: job.wardrobeId,
@@ -156,18 +166,36 @@ async function processOutfitJob(
     outfit.updatedAt,
   );
 
-  const marked = await setRender(job, {
-    status: 'PROCESSING',
-    aiProfileId: job.aiProfileId,
-    renderId,
-  });
-  if (!marked) {
-    return;
-  }
-
   try {
-    const profile = await loadReadyProfile(job.userId, job.aiProfileId);
     const garments = await loadGarmentImages(job, outfit);
+    const photoCacheKey = tryOnPhotoCacheKey(garments);
+    if (
+      shouldSkipUnchangedPhotos(
+        current,
+        job,
+        storedPhotoCacheKey,
+        photoCacheKey,
+      )
+    ) {
+      logger.info('Outfit render already READY; skipping try-on', {
+        outfitId: job.outfitId,
+        wardrobeId: job.wardrobeId,
+        renderId: job.renderId,
+      });
+      await notifyRenderJobDone(job, 'READY', job.renderId ?? currentRenderId);
+      return;
+    }
+
+    const marked = await setRender(job, {
+      status: 'PROCESSING',
+      aiProfileId: job.aiProfileId,
+      renderId,
+    });
+    if (!marked) {
+      return;
+    }
+
+    const profile = await loadReadyProfile(job.userId, job.aiProfileId);
     const imageKey = await runOutfitTryOn({
       userId: job.userId,
       outfitId: job.outfitId,
@@ -191,6 +219,7 @@ async function processOutfitJob(
         aiProfileId: job.aiProfileId,
         imageKey,
         renderId,
+        photoCacheKey,
       },
       renderHistory,
     );
@@ -250,7 +279,15 @@ async function processItemJob(
 
   const current = outfitRender(item);
   const currentRenderId = renderRequestId(item.render);
-  if (shouldSkipCompletedItemRender(current, currentRenderId, job)) {
+  const storedPhotoCacheKey = renderPhotoCacheKey(item.render);
+  if (
+    shouldSkipCompletedRender(
+      current,
+      currentRenderId,
+      job,
+      storedPhotoCacheKey,
+    )
+  ) {
     logger.info('Item render already READY; skipping try-on', {
       itemId: job.itemId,
       wardrobeId: job.wardrobeId,
@@ -267,18 +304,36 @@ async function processItemJob(
     item.updatedAt,
   );
 
-  const marked = await setItemRender(job, {
-    status: 'PROCESSING',
-    aiProfileId: job.aiProfileId,
-    renderId,
-  });
-  if (!marked) {
-    return;
-  }
-
   try {
-    const profile = await loadReadyProfile(job.userId, job.aiProfileId);
     const garments = await loadItemGarmentImages(job, item);
+    const photoCacheKey = tryOnPhotoCacheKey(garments);
+    if (
+      shouldSkipUnchangedPhotos(
+        current,
+        job,
+        storedPhotoCacheKey,
+        photoCacheKey,
+      )
+    ) {
+      logger.info('Item render already READY; skipping try-on', {
+        itemId: job.itemId,
+        wardrobeId: job.wardrobeId,
+        renderId: job.renderId,
+      });
+      await notifyItemRenderJobDone(job, 'READY', job.renderId ?? currentRenderId);
+      return;
+    }
+
+    const marked = await setItemRender(job, {
+      status: 'PROCESSING',
+      aiProfileId: job.aiProfileId,
+      renderId,
+    });
+    if (!marked) {
+      return;
+    }
+
+    const profile = await loadReadyProfile(job.userId, job.aiProfileId);
     const imageKey = await runItemTryOn({
       userId: job.userId,
       itemId: job.itemId,
@@ -302,6 +357,7 @@ async function processItemJob(
         aiProfileId: job.aiProfileId,
         imageKey,
         renderId,
+        photoCacheKey,
       },
       renderHistory,
     );
@@ -406,20 +462,6 @@ async function loadItemGarmentImages(
   return [garmentFromClothingItem(item, slot, objectKey)];
 }
 
-function shouldSkipCompletedItemRender(
-  current: OutfitRender | undefined,
-  currentRenderId: string | undefined,
-  job: RenderItemJob,
-): boolean {
-  if (current?.status !== 'READY') {
-    return false;
-  }
-  if (job.renderId) {
-    return currentRenderId === job.renderId;
-  }
-  return current.aiProfileId === job.aiProfileId;
-}
-
 async function setItemRender(
   job: RenderItemJob,
   render: {
@@ -428,6 +470,7 @@ async function setItemRender(
     imageKey?: string;
     error?: string;
     renderId?: string;
+    photoCacheKey?: string;
   },
   renderHistory?: OutfitRenderHistoryEntry[],
 ): Promise<boolean> {
@@ -499,7 +542,15 @@ async function processWishJob(
 
   const current = outfitRender(wish);
   const currentRenderId = renderRequestId(wish.render);
-  if (shouldSkipCompletedWishRender(current, currentRenderId, job)) {
+  const storedPhotoCacheKey = renderPhotoCacheKey(wish.render);
+  if (
+    shouldSkipCompletedRender(
+      current,
+      currentRenderId,
+      job,
+      storedPhotoCacheKey,
+    )
+  ) {
     logger.info('Wish render already READY; skipping try-on', {
       wishId: job.wishId,
       renderId: job.renderId,
@@ -515,18 +566,35 @@ async function processWishJob(
     wish.updatedAt,
   );
 
-  const marked = await setWishRender(job, {
-    status: 'PROCESSING',
-    aiProfileId: job.aiProfileId,
-    renderId,
-  });
-  if (!marked) {
-    return;
-  }
-
   try {
-    const profile = await loadReadyProfile(job.userId, job.aiProfileId);
     const garments = await loadWishGarmentImages(job, wish);
+    const photoCacheKey = tryOnPhotoCacheKey(garments);
+    if (
+      shouldSkipUnchangedPhotos(
+        current,
+        job,
+        storedPhotoCacheKey,
+        photoCacheKey,
+      )
+    ) {
+      logger.info('Wish render already READY; skipping try-on', {
+        wishId: job.wishId,
+        renderId: job.renderId,
+      });
+      await notifyWishRenderJobDone(job, 'READY', job.renderId ?? currentRenderId);
+      return;
+    }
+
+    const marked = await setWishRender(job, {
+      status: 'PROCESSING',
+      aiProfileId: job.aiProfileId,
+      renderId,
+    });
+    if (!marked) {
+      return;
+    }
+
+    const profile = await loadReadyProfile(job.userId, job.aiProfileId);
     const imageKey = await runWishTryOn({
       userId: job.userId,
       wishId: job.wishId,
@@ -550,6 +618,7 @@ async function processWishJob(
         aiProfileId: job.aiProfileId,
         imageKey,
         renderId,
+        photoCacheKey,
       },
       renderHistory,
     );
@@ -648,20 +717,6 @@ async function loadWishGarmentImages(
   return [garmentFromClothingItem(wish, slot, objectKey)];
 }
 
-function shouldSkipCompletedWishRender(
-  current: OutfitRender | undefined,
-  currentRenderId: string | undefined,
-  job: RenderWishJob,
-): boolean {
-  if (current?.status !== 'READY') {
-    return false;
-  }
-  if (job.renderId) {
-    return currentRenderId === job.renderId;
-  }
-  return current.aiProfileId === job.aiProfileId;
-}
-
 async function setWishRender(
   job: RenderWishJob,
   render: {
@@ -670,6 +725,7 @@ async function setWishRender(
     imageKey?: string;
     error?: string;
     renderId?: string;
+    photoCacheKey?: string;
   },
   renderHistory?: OutfitRenderHistoryEntry[],
 ): Promise<boolean> {
@@ -890,7 +946,8 @@ function withStoredPose<T extends { renderId?: string }>(
 function shouldSkipCompletedRender(
   current: OutfitRender | undefined,
   currentRenderId: string | undefined,
-  job: RenderOutfitJob,
+  job: { renderId?: string; aiProfileId: string },
+  storedPhotoCacheKey?: string,
 ): boolean {
   if (current?.status !== 'READY') {
     return false;
@@ -898,7 +955,26 @@ function shouldSkipCompletedRender(
   if (job.renderId) {
     return currentRenderId === job.renderId;
   }
-  return current.aiProfileId === job.aiProfileId;
+  if (current.aiProfileId !== job.aiProfileId) {
+    return false;
+  }
+  // Legacy READY rows have no photo fingerprint — keep the old skip.
+  return !storedPhotoCacheKey;
+}
+
+function shouldSkipUnchangedPhotos(
+  current: OutfitRender | undefined,
+  job: { renderId?: string; aiProfileId: string },
+  storedPhotoCacheKey: string | undefined,
+  currentPhotoCacheKey: string,
+): boolean {
+  if (job.renderId || current?.status !== 'READY') {
+    return false;
+  }
+  if (current.aiProfileId !== job.aiProfileId || !storedPhotoCacheKey) {
+    return false;
+  }
+  return storedPhotoCacheKey === currentPhotoCacheKey;
 }
 
 function toOutfitItems(value: unknown): OutfitItem[] {
@@ -924,6 +1000,7 @@ async function setRender(
     imageKey?: string;
     error?: string;
     renderId?: string;
+    photoCacheKey?: string;
   },
   renderHistory?: OutfitRenderHistoryEntry[],
 ): Promise<boolean> {

@@ -81,7 +81,7 @@ function dynamoOutfit(overrides: Partial<DynamoItem> = {}): DynamoItem {
   };
 }
 
-function dynamoItem(): DynamoItem {
+function dynamoItem(overrides: Partial<DynamoItem> = {}): DynamoItem {
   return {
     PK: `WARDROBE#${WARDROBE_ID}`,
     SK: `ITEM#${TOP_ITEM_ID}`,
@@ -96,6 +96,7 @@ function dynamoItem(): DynamoItem {
     processingStatus: 'READY',
     createdAt: '2026-09-06T08:00:00.000Z',
     updatedAt: '2026-09-06T08:00:00.000Z',
+    ...overrides,
   };
 }
 
@@ -247,6 +248,9 @@ describe('outfit render worker (WARDROBE-47)', () => {
       ],
       renderId: expect.stringMatching(/^rend_[A-Za-z0-9_-]{12}$/),
     });
+    expect(renderUpdates()[1].photoCacheKey).toBe(
+      `users/${OWNER_ID}/uploads/tee.jpg`,
+    );
     expect(mockRecordJobDone).toHaveBeenCalledWith({
       userId: OWNER_ID,
       jobType: 'RENDER_OUTFIT',
@@ -607,6 +611,91 @@ describe('outfit render worker (WARDROBE-47)', () => {
     });
   });
 
+  it('does not skip when photo order changed (WARDROBE-306 cache key)', async () => {
+    const front = `users/${OWNER_ID}/uploads/tee.jpg`;
+    const back = `users/${OWNER_ID}/uploads/tee-back.jpg`;
+    mockSend.mockImplementation(async (command: Command) => {
+      if (command._op === 'Get') {
+        const sk = command.input.Key?.SK ?? '';
+        const pk = command.input.Key?.PK ?? '';
+        if (sk.startsWith('OUTFIT#')) {
+          return {
+            Item: dynamoOutfit({
+              render: {
+                status: 'READY',
+                aiProfileId: PROFILE_ID,
+                imageKey: RENDER_KEY,
+                photoCacheKey: `${front}\n${back}`,
+              },
+            }),
+          };
+        }
+        if (sk.startsWith('ITEM#')) {
+          return {
+            Item: dynamoItem({
+              originalKey: back,
+              imageKeys: [back, front],
+            }),
+          };
+        }
+        if (pk === 'AIPROFILE#GENERIC_MODEL') {
+          return { Item: dynamoGenericProfile() };
+        }
+        return { Item: undefined };
+      }
+      return { Attributes: dynamoOutfit() };
+    });
+
+    const result = await handler(eventFor(job()));
+
+    expect(result).toEqual({ batchItemFailures: [] });
+    expect(mockRunTryOn).toHaveBeenCalled();
+    expect(mockRunTryOn.mock.calls[0][0].garmentImages[0].extraObjectKeys).toEqual(
+      [front],
+    );
+    expect(renderUpdates()[1].photoCacheKey).toBe(`${back}\n${front}`);
+  });
+
+  it('passes every clothing-item photo into outfit try-on (WARDROBE-306)', async () => {
+    const front = `users/${OWNER_ID}/uploads/tee.jpg`;
+    const back = `users/${OWNER_ID}/uploads/tee-back.jpg`;
+    mockSend.mockImplementation(async (command: Command) => {
+      if (command._op === 'Get') {
+        const sk = command.input.Key?.SK ?? '';
+        const pk = command.input.Key?.PK ?? '';
+        if (sk.startsWith('OUTFIT#')) {
+          return { Item: dynamoOutfit() };
+        }
+        if (sk.startsWith('ITEM#')) {
+          return {
+            Item: dynamoItem({
+              originalKey: front,
+              imageKeys: [front, back],
+            }),
+          };
+        }
+        if (pk === 'AIPROFILE#GENERIC_MODEL') {
+          return { Item: dynamoGenericProfile() };
+        }
+        return { Item: undefined };
+      }
+      return { Attributes: dynamoOutfit() };
+    });
+
+    await handler(eventFor(job({ renderId: 'rend_new3abcd' })));
+
+    expect(mockRunTryOn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        garmentImages: [
+          expect.objectContaining({
+            objectKey: front,
+            extraObjectKeys: [back],
+          }),
+        ],
+      }),
+    );
+  });
+
   it('sets FAILED when the profile is not READY', async () => {
     mockSend.mockImplementation(async (command: Command) => {
       if (command._op === 'Get') {
@@ -795,6 +884,9 @@ describe('item render worker (WARDROBE-150)', () => {
       ],
       renderId: 'rend_item1abcd',
     });
+    expect(renderUpdates()[1].photoCacheKey).toBe(
+      `users/${OWNER_ID}/uploads/tee.jpg`,
+    );
     expect(mockRunTryOn).not.toHaveBeenCalled();
     expect(mockRecordJobDone).toHaveBeenCalledWith({
       userId: OWNER_ID,
@@ -805,6 +897,44 @@ describe('item render worker (WARDROBE-150)', () => {
       aiProfileId: PROFILE_ID,
       renderId: 'rend_item1abcd',
     });
+  });
+
+  it('passes every item photo into item try-on (WARDROBE-306)', async () => {
+    const front = `users/${OWNER_ID}/uploads/tee.jpg`;
+    const back = `users/${OWNER_ID}/uploads/tee-back.jpg`;
+    mockSend.mockImplementation(async (command: Command) => {
+      if (command._op === 'Get') {
+        const sk = command.input.Key?.SK ?? '';
+        const pk = command.input.Key?.PK ?? '';
+        if (sk.startsWith('ITEM#')) {
+          return {
+            Item: dynamoItem({
+              originalKey: front,
+              imageKeys: [front, back],
+            }),
+          };
+        }
+        if (pk === 'AIPROFILE#GENERIC_MODEL') {
+          return { Item: dynamoGenericProfile() };
+        }
+        return { Item: undefined };
+      }
+      return { Attributes: dynamoItem() };
+    });
+
+    await handler(eventFor(itemJob()));
+
+    expect(mockRunItemTryOn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        garmentImages: [
+          expect.objectContaining({
+            objectKey: front,
+            extraObjectKeys: [back],
+          }),
+        ],
+      }),
+    );
+    expect(renderUpdates()[1].photoCacheKey).toBe(`${front}\n${back}`);
   });
 
   it('acks a missing item without writing FAILED', async () => {
@@ -847,11 +977,8 @@ describe('item render worker (WARDROBE-150)', () => {
     const result = await handler(eventFor(itemJob()));
 
     expect(result).toEqual({ batchItemFailures: [] });
-    expect(renderUpdates().map((render) => render.status)).toEqual([
-      'PROCESSING',
-      'FAILED',
-    ]);
-    expect(renderUpdates()[1].error).toBe(
+    expect(renderUpdates().map((render) => render.status)).toEqual(['FAILED']);
+    expect(renderUpdates()[0].error).toBe(
       `Clothing item ${TOP_ITEM_ID} has no image to render.`,
     );
     expect(mockRunItemTryOn).not.toHaveBeenCalled();
@@ -953,6 +1080,9 @@ describe('wish render worker (WARDROBE-253)', () => {
       ],
       renderId: 'rend_wish1abcd',
     });
+    expect(renderUpdates()[1].photoCacheKey).toBe(
+      `users/${OWNER_ID}/wishlist/uploads/coat.jpg`,
+    );
     expect(mockRunItemTryOn).not.toHaveBeenCalled();
     expect(mockRecordJobDone).toHaveBeenCalledWith({
       userId: OWNER_ID,
@@ -962,6 +1092,43 @@ describe('wish render worker (WARDROBE-253)', () => {
       aiProfileId: PROFILE_ID,
       renderId: 'rend_wish1abcd',
     });
+  });
+
+  it('passes every wish photo into wish try-on (WARDROBE-306)', async () => {
+    const front = `users/${OWNER_ID}/wishlist/uploads/coat.jpg`;
+    const back = `users/${OWNER_ID}/wishlist/uploads/coat-back.jpg`;
+    mockSend.mockImplementation(async (command: Command) => {
+      if (command._op === 'Get') {
+        const sk = command.input.Key?.SK ?? '';
+        const pk = command.input.Key?.PK ?? '';
+        if (sk.startsWith('WISH#')) {
+          return {
+            Item: dynamoWish({
+              originalKey: front,
+              imageKeys: [front, back],
+            }),
+          };
+        }
+        if (pk === 'AIPROFILE#GENERIC_MODEL') {
+          return { Item: dynamoGenericProfile() };
+        }
+        return { Item: undefined };
+      }
+      return { Attributes: dynamoWish() };
+    });
+
+    await handler(eventFor(wishJob()));
+
+    expect(mockRunWishTryOn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        garmentImages: [
+          expect.objectContaining({
+            objectKey: front,
+            extraObjectKeys: [back],
+          }),
+        ],
+      }),
+    );
   });
 
   it('acks a missing wish without writing FAILED', async () => {
