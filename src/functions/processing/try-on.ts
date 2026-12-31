@@ -21,6 +21,7 @@ import {
   resolveGeminiImageMimeType,
 } from './gemini';
 import { resolveMainImageKey } from '../ai-profiles/model';
+import { garmentReferenceObjectKeys } from '../../shared/reference-photos';
 import {
   buildTryOnPrompt,
   composeOutfitTryOn,
@@ -287,12 +288,19 @@ async function runTryOnRender(
     });
   }
   for (const garment of composed.worn) {
-    const original = await readImage(store, garment.objectKey);
-    images.push({
-      label: garmentImageLabel(garment),
-      bytes: original.bytes,
-      contentType: original.contentType,
-    });
+    const photoKeys = garmentReferenceObjectKeys(garment);
+    for (let index = 0; index < photoKeys.length; index += 1) {
+      const original = await readImage(store, photoKeys[index]);
+      const base = garmentImageLabel(garment);
+      images.push({
+        label:
+          photoKeys.length > 1
+            ? `${base} — photo ${index + 1} of ${photoKeys.length}`
+            : base,
+        bytes: original.bytes,
+        contentType: original.contentType,
+      });
+    }
   }
 
   const rendered = await invokeClient(client, images, prompt);
@@ -311,6 +319,10 @@ async function runTryOnRender(
     profileImages: profileKeys.length,
     garments: input.garmentImages.length,
     wornGarments: composed.worn.length,
+    wornGarmentPhotos: composed.worn.reduce(
+      (count, garment) => count + garmentReferenceObjectKeys(garment).length,
+      0,
+    ),
     omittedGarments: composed.omitted.length,
     poseId: pose.id,
   });

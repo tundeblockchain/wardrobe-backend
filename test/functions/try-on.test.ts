@@ -194,6 +194,45 @@ describe('runOutfitTryOn', () => {
     expect(puts).toEqual([{ key: RENDER_KEY, type: 'image/png' }]);
   });
 
+  it('sends every garment photo as a Gemini reference (WARDROBE-306)', async () => {
+    const cover = `users/${USER_ID}/uploads/tee-front.jpg`;
+    const back = `users/${USER_ID}/uploads/tee-back.jpg`;
+    const gets: string[] = [];
+
+    await runOutfitTryOn(
+      {
+        userId: USER_ID,
+        outfitId: OUTFIT_ID,
+        profileImageKeys: [PROFILE_KEY],
+        garmentImages: [
+          {
+            slot: 'TOP',
+            objectKey: cover,
+            extraObjectKeys: [back],
+            category: 'TOP',
+            name: 'Tee',
+          },
+        ],
+      },
+      {
+        store: {
+          async getObject(objectKey) {
+            gets.push(objectKey);
+            return { bytes: JPEG, contentType: 'image/jpeg' };
+          },
+          async putObject() {},
+        },
+        client: {
+          async render() {
+            return PNG;
+          },
+        },
+      },
+    );
+
+    expect(gets).toEqual([PROFILE_KEY, cover, back]);
+  });
+
   it('writes a unique renders/{renderId}.png key so earlier try-ons are kept', async () => {
     const puts: string[] = [];
     const renderId = 'rend_hist01abcd';
@@ -267,6 +306,46 @@ describe('runWishTryOn', () => {
     expect(puts).toEqual([uniqueKey]);
   });
 
+  it('sends every wish photo as a Gemini reference (WARDROBE-306)', async () => {
+    const cover = `users/${USER_ID}/wishlist/uploads/coat-front.jpg`;
+    const back = `users/${USER_ID}/wishlist/uploads/coat-back.jpg`;
+    const gets: string[] = [];
+
+    await runWishTryOn(
+      {
+        userId: USER_ID,
+        wishId: WISH_ID,
+        profileImageKeys: [PROFILE_KEY],
+        garmentImages: [
+          {
+            slot: 'OUTERWEAR',
+            objectKey: cover,
+            extraObjectKeys: [back],
+            category: 'OUTERWEAR',
+            name: 'Coat',
+          },
+        ],
+        renderId: 'rend_wish01abcd',
+      },
+      {
+        store: {
+          async getObject(objectKey) {
+            gets.push(objectKey);
+            return { bytes: JPEG, contentType: 'image/jpeg' };
+          },
+          async putObject() {},
+        },
+        client: {
+          async render() {
+            return PNG;
+          },
+        },
+      },
+    );
+
+    expect(gets).toEqual([PROFILE_KEY, cover, back]);
+  });
+
   it('sends one seeded fashion pose in the Gemini prompt (WARDROBE-304)', async () => {
     const capture = capturingTryOnClient();
     const renderId = 'rend_wish01abcd';
@@ -321,6 +400,52 @@ describe('runItemTryOn', () => {
 
     expect(imageKey).toBe(uniqueKey);
     expect(puts).toEqual([uniqueKey]);
+  });
+
+  it('sends every item photo as a Gemini reference (WARDROBE-306)', async () => {
+    const cover = `users/${USER_ID}/uploads/front.jpg`;
+    const back = `users/${USER_ID}/uploads/back.jpg`;
+    const detail = `users/${USER_ID}/uploads/detail.jpg`;
+    const gets: string[] = [];
+    let labels: string[] = [];
+
+    await runItemTryOn(
+      {
+        userId: USER_ID,
+        itemId: ITEM_ID,
+        profileImageKeys: [PROFILE_KEY],
+        garmentImages: [
+          {
+            slot: 'TOP',
+            objectKey: cover,
+            extraObjectKeys: [back, detail],
+            category: 'TOP',
+            name: 'Tee',
+          },
+        ],
+        renderId: 'rend_item01abcd',
+      },
+      {
+        store: {
+          async getObject(objectKey) {
+            gets.push(objectKey);
+            return { bytes: JPEG, contentType: 'image/jpeg' };
+          },
+          async putObject() {},
+        },
+        client: {
+          async render(images) {
+            labels = images.map((image) => image.label);
+            return PNG;
+          },
+        },
+      },
+    );
+
+    expect(gets).toEqual([PROFILE_KEY, cover, back, detail]);
+    expect(labels.filter((label) => label.includes('Garment'))).toHaveLength(3);
+    expect(labels.some((label) => label.includes('photo 1 of 3'))).toBe(true);
+    expect(labels.some((label) => label.includes('photo 3 of 3'))).toBe(true);
   });
 
   it('sends one seeded fashion pose in the Gemini prompt (WARDROBE-304)', async () => {

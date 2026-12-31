@@ -27,6 +27,10 @@ jest.mock('@aws-sdk/client-s3', () => ({
     _op: 'CopyObject',
     input,
   })),
+  HeadObjectCommand: jest.fn().mockImplementation((input: unknown) => ({
+    _op: 'HeadObject',
+    input,
+  })),
 }));
 
 jest.mock('@aws-sdk/s3-request-presigner', () => ({
@@ -36,6 +40,7 @@ jest.mock('@aws-sdk/s3-request-presigner', () => ({
 import { AppError } from '../../src/shared/errors';
 import {
   aiProfileReferencePrefix,
+  assertObjectsExist,
   assertUploadContentLength,
   bucketName,
   copyObject,
@@ -98,6 +103,42 @@ describe('s3 helpers (WARDROBE-8)', () => {
         expect(appError.code).toBe('INTERNAL_ERROR');
         expect(appError.statusCode).toBe(500);
       }
+    });
+  });
+
+  describe('assertObjectsExist (WARDROBE-306)', () => {
+    it('Heads each key and succeeds when every object exists', async () => {
+      mockSend.mockResolvedValue({});
+      await expect(
+        assertObjectsExist(['users/uid/uploads/a.jpg', 'users/uid/uploads/b.jpg']),
+      ).resolves.toBeUndefined();
+      expect(mockSend).toHaveBeenCalledTimes(2);
+      expect(mockSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          _op: 'HeadObject',
+          input: {
+            Bucket: 'wardrobe-media-test',
+            Key: 'users/uid/uploads/a.jpg',
+          },
+        }),
+      );
+    });
+
+    it('throws VALIDATION_ERROR when HeadObject is 404', async () => {
+      const missing = Object.assign(new Error('NotFound'), {
+        name: 'NotFound',
+        $metadata: { httpStatusCode: 404 },
+      });
+      mockSend.mockRejectedValueOnce(missing);
+
+      await expect(
+        assertObjectsExist(['users/uid/uploads/missing.jpg']),
+      ).rejects.toMatchObject({
+        name: 'AppError',
+        code: 'VALIDATION_ERROR',
+        statusCode: 400,
+        message: 'keys[0] does not exist.',
+      });
     });
   });
 

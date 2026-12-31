@@ -24,7 +24,14 @@ import {
 } from '../../shared/http';
 import { newOutfitRenderId, nowIso } from '../../shared/ids';
 import { logger } from '../../shared/logger';
-import { deleteObjectBestEffort } from '../../shared/s3';
+import {
+  droppedPhotoKeys,
+  photoObjectKeysToDelete,
+  referencePhotoAttributeUpdates,
+  sameReferencePhotoKeys,
+  storedReferencePhotoKeys,
+} from '../../shared/reference-photos';
+import { assertObjectsExist, deleteObjectBestEffort } from '../../shared/s3';
 import {
   enqueueProcessWardrobeItem,
   enqueueRenderItem,
@@ -46,6 +53,7 @@ import {
   requireCategory,
   requireNonEmptyString,
   requireOwnedImageKey,
+  requireOwnedImageKeys,
   requireOwnedItemRenderKey,
 } from '../../shared/validation';
 import {
@@ -177,6 +185,23 @@ export async function handler(
       throw Errors.validation(`Unsupported method: ${method}`);
     }
 
+    if (isItemImagesRoute(event)) {
+      if (!itemId) {
+        throw Errors.validation('itemId is required.');
+      }
+      if (method === 'PUT') {
+        return ok(
+          await replaceItemImages(
+            userId,
+            wardrobeId,
+            itemId,
+            parseJsonBody(event),
+          ),
+        );
+      }
+      throw Errors.validation(`Unsupported method: ${method}`);
+    }
+
     if (!itemId) {
       if (method === 'GET') {
         return ok(
@@ -287,6 +312,15 @@ function isItemRenderRoute(event: APIGatewayProxyEventV2): boolean {
     (key.includes('/items/{itemId}/render') &&
       !key.includes('/items/{itemId}/renders')) ||
     /\/items\/[^/]+\/render\/?$/.test(path)
+  );
+}
+
+function isItemImagesRoute(event: APIGatewayProxyEventV2): boolean {
+  const key = routeKey(event);
+  const path = event.rawPath ?? '';
+  return (
+    key.includes('/items/{itemId}/images') ||
+    /\/items\/[^/]+\/images\/?$/.test(path)
   );
 }
 
@@ -620,6 +654,12 @@ async function updateItem(
       imageReplacement = await planImageReplacement(userId, existing, imageKey);
       Object.assign(updates, imageReplacement.updates);
       remove.push(...imageReplacement.remove);
+      const extras = storedReferencePhotoKeys(existing).filter(
+        (key) => key !== currentOriginal && key !== imageKey,
+      );
+      const photoAttrs = referencePhotoAttributeUpdates([imageKey, ...extras]);
+      Object.assign(updates, photoAttrs.updates);
+      remove.push(...photoAttrs.remove);
     }
   }
 
@@ -774,6 +814,13 @@ async function rollbackImageReplacement(
       remove.push('originalKey');
     }
 
+    const previousPhotos = storedReferencePhotoKeys(existing);
+    if (previousPhotos.length > 1) {
+      restore.imageKeys = previousPhotos;
+    } else {
+      remove.push('imageKeys');
+    }
+
     if (typeof existing.processedKey === 'string' && existing.processedKey.trim()) {
       restore.processedKey = existing.processedKey;
     } else {
@@ -817,13 +864,71 @@ function uniqueStrings(values: string[]): string[] {
   return [...new Set(values)];
 }
 
+async function replaceItemImages(
+  userId: string,
+  wardrobeId: string,
+  itemId: string,
+  body: { keys?: unknown },
+): Promise<ClothingItem> {
+  const photoKeys = requireOwnedImageKeys(body.keys, userId);
+  const existing = await getOwnedItem(userId, wardrobeId, itemId);
+  const currentKeys = storedReferencePhotoKeys(existing);
+  if (sameReferencePhotoKeys(currentKeys, photoKeys)) {
+    return toClothingItem(existing);
+  }
+
+  await assertObjectsExist(photoKeys);
+
+  const cover = photoKeys[0];
+  const currentCover = itemOriginalKey(existing);
+  const coverChanged = cover !== currentCover;
+  const photoAttrs = referencePhotoAttributeUpdates(photoKeys);
+  const updates: Record<string, unknown> = { ...photoAttrs.updates };
+  const remove = [...photoAttrs.remove];
+  const staleKeys = droppedPhotoKeys(currentKeys, photoKeys);
+
+  let imageReplacement: ImageReplacementPlan | undefined;
+  if (coverChanged) {
+    imageReplacement = await planImageReplacement(userId, existing, cover);
+    Object.assign(updates, imageReplacement.updates);
+    remove.push(...imageReplacement.remove);
+    for (const stale of imageReplacement.staleKeys) {
+      if (!photoKeys.includes(stale)) {
+        staleKeys.push(stale);
+      }
+    }
+  }
+
+  const updated = await updateAttributes(
+    keys.wardrobePk(wardrobeId),
+    keys.itemSk(itemId),
+    { ...updates, updatedAt: nowIso() },
+    remove.length > 0 ? { remove: uniqueStrings(remove) } : undefined,
+  );
+
+  if (imageReplacement?.enqueue) {
+    try {
+      await enqueueProcessWardrobeItem(imageReplacement.enqueue);
+    } catch (error) {
+      await rollbackImageReplacement(existing, imageReplacement);
+      throw error;
+    }
+  }
+
+  await deleteStaleImageObjects(
+    uniqueStrings(staleKeys.filter((key) => !photoKeys.includes(key))),
+  );
+  return toClothingItem(updated);
+}
+
 async function removeItem(
   userId: string,
   wardrobeId: string,
   itemId: string,
 ): Promise<void> {
-  await getOwnedItem(userId, wardrobeId, itemId);
+  const existing = await getOwnedItem(userId, wardrobeId, itemId);
   await deleteItem(keys.wardrobePk(wardrobeId), keys.itemSk(itemId));
+  await deleteStaleImageObjects(photoObjectKeysToDelete(existing));
 }
 
 async function deleteItemRenderPhoto(

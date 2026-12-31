@@ -1,3 +1,4 @@
+import { lookupShoppingCacheKey } from '../../src/functions/shopping-links/cache';
 import {
   DEFAULT_OPENAI_SHOPPING_ENDPOINT,
   DEFAULT_OPENAI_SHOPPING_MODEL,
@@ -103,6 +104,26 @@ describe('keywordsFromOpenAiResponse / sanitizeKeywords', () => {
 });
 
 describe('item metadata + preferred image key', () => {
+  it('changes the shopping cache key when photo order changes', () => {
+    const front = 'users/uid/uploads/front.jpg';
+    const back = 'users/uid/uploads/back.jpg';
+    const coverFirst = lookupShoppingCacheKey(
+      clothingItem({
+        originalKey: front,
+        imageKeys: [front, back],
+      }),
+      'uid',
+    );
+    const backFirst = lookupShoppingCacheKey(
+      clothingItem({
+        originalKey: back,
+        imageKeys: [back, front],
+      }),
+      'uid',
+    );
+    expect(coverFirst).not.toBe(backFirst);
+  });
+
   it('prefers processedKey over originalKey', () => {
     expect(preferredItemImageKey(clothingItem())).toBe(
       'users/uid/items/item_1/processed.png',

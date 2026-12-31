@@ -7,6 +7,7 @@ import {
   SHOPPING_LINKS_CACHE_TTL_SECONDS,
   ShoppingLink,
 } from '../../shared/types';
+import { referencePhotoCacheKey } from '../../shared/reference-photos';
 import { itemMetadataForKeywords, preferredItemImageKey } from './keywords';
 
 export interface ShoppingCacheEntry {
@@ -69,6 +70,7 @@ export function buildShoppingCacheKey(input: {
     input.userId,
     input.itemId,
     input.imageKey ?? '',
+    input.item ? referencePhotoCacheKey(input.item) : '',
     JSON.stringify(metadata),
     keywords.join('|'),
     input.query ?? '',

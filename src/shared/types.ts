@@ -48,6 +48,15 @@ export const CLOTHING_SUBCATEGORIES = [
 
 export type ClothingSubcategory = (typeof CLOTHING_SUBCATEGORIES)[number];
 
+/** WARDROBE-306 — clothing items and wishes hold at most this many photos. */
+export const MAX_REFERENCE_PHOTOS = 5;
+
+/** Ordered reference photo on item / wish DTOs. Cover is `images[0]`. */
+export interface ReferencePhoto {
+  key: string;
+  url?: string;
+}
+
 export const SUBCATEGORIES_BY_CATEGORY: Record<
   ClothingCategory,
   readonly ClothingSubcategory[]
@@ -453,6 +462,12 @@ export interface ClothingItem {
   originalImageUrl?: string;
   /** Presigned GET for `image.processedKey`. Present when a processed object exists. */
   processedImageUrl?: string;
+  /**
+   * WARDROBE-306 — ordered reference photos, cover first. Soft-omitted when
+   * the row has no stored extra photos; clients treat a missing `images` as
+   * `[cover]`. `image` / `originalImageUrl` / `processedImageUrl` stay as-is.
+   */
+  images?: ReferencePhoto[];
   processingStatus: ProcessingStatus;
   /**
    * Present on `FAILED` (WARDROBE-59). Short worker reason for Flutter.
@@ -871,6 +886,12 @@ export interface Wish {
     originalKey: string;
   };
   originalImageUrl?: string;
+  /**
+   * WARDROBE-306 — ordered reference photos, cover first. Soft-omitted when
+   * the row has no stored extra photos; clients treat a missing `images` as
+   * `[cover]`.
+   */
+  images?: ReferencePhoto[];
   link?: string;
   price?: WishPrice;
   notes?: string;

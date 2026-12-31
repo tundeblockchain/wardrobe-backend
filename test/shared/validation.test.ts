@@ -31,6 +31,7 @@ import {
   requireOutfitItems,
   requireOwnedAiProfileReferenceKey,
   requireOwnedImageKey,
+  requireOwnedImageKeys,
   requireOwnedItemRenderKey,
   requireOwnedOutfitRenderKey,
   requireOwnedWishRenderKey,
@@ -441,6 +442,58 @@ describe('validation', () => {
     it('rejects path traversal', () => {
       expect(() =>
         requireOwnedImageKey(`users/${userId}/uploads/../secret.jpg`, userId),
+      ).toThrow(AppError);
+    });
+  });
+
+  describe('requireOwnedImageKeys (WARDROBE-306)', () => {
+    const userId = 'firebase-uid-owner';
+    const owned = (name: string) => `users/${userId}/uploads/${name}`;
+
+    it('accepts 1 to 5 owned keys in order', () => {
+      expect(requireOwnedImageKeys([owned('a.jpg')], userId)).toEqual([
+        owned('a.jpg'),
+      ]);
+      expect(
+        requireOwnedImageKeys(
+          [owned('a.jpg'), owned('b.jpg'), owned('c.jpg')],
+          userId,
+        ),
+      ).toEqual([owned('a.jpg'), owned('b.jpg'), owned('c.jpg')]);
+    });
+
+    it('rejects an empty array', () => {
+      expect(() => requireOwnedImageKeys([], userId)).toThrow(AppError);
+    });
+
+    it('rejects more than 5 keys', () => {
+      expect(() =>
+        requireOwnedImageKeys(
+          [
+            owned('1.jpg'),
+            owned('2.jpg'),
+            owned('3.jpg'),
+            owned('4.jpg'),
+            owned('5.jpg'),
+            owned('6.jpg'),
+          ],
+          userId,
+        ),
+      ).toThrow(AppError);
+    });
+
+    it('rejects duplicates', () => {
+      expect(() =>
+        requireOwnedImageKeys([owned('a.jpg'), owned('a.jpg')], userId),
+      ).toThrow(AppError);
+    });
+
+    it('rejects a foreign-prefix key', () => {
+      expect(() =>
+        requireOwnedImageKeys(
+          [owned('a.jpg'), 'users/other-user/uploads/stolen.jpg'],
+          userId,
+        ),
       ).toThrow(AppError);
     });
   });

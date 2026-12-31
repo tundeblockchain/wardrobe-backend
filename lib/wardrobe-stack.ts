@@ -614,9 +614,11 @@ export class WardrobeStack extends cdk.Stack {
     backgroundRemovalSecret.grantRead(processingFn);
     // Presigned GET for ClothingItem.originalImageUrl / processedImageUrl
     // (WARDROBE-54). Same helper and TTL as outfit render.imageUrl.
-    // DeleteObject for DELETE .../items/{itemId}/renders (WARDROBE-149)
-    // and best-effort cleanup of the previous original / processed photo
-    // after PATCH imageKey (WARDROBE-153).
+    // DeleteObject for DELETE .../items/{itemId}/renders (WARDROBE-149),
+    // best-effort cleanup of the previous original / processed photo after
+    // PATCH imageKey (WARDROBE-153), HeadObject + DeleteObject for
+    // PUT .../items/{itemId}/images (WARDROBE-306), and photo cleanup on
+    // DELETE item. grantRead covers GetObject/HeadObject.
     mediaBucket.grantRead(itemsFn);
     mediaBucket.grantDelete(itemsFn);
     processingQueue.grantSendMessages(itemsFn);
@@ -983,6 +985,13 @@ export class WardrobeStack extends cdk.Stack {
     });
 
     httpApi.addRoutes({
+      path: '/wardrobes/{wardrobeId}/items/{itemId}/images',
+      methods: [apigwv2.HttpMethod.PUT],
+      integration: itemsIntegration,
+      authorizer: firebaseAuthorizer,
+    });
+
+    httpApi.addRoutes({
       path: '/wardrobes/{wardrobeId}/items/{itemId}/renders',
       methods: [apigwv2.HttpMethod.DELETE],
       integration: itemsIntegration,
@@ -1185,6 +1194,13 @@ export class WardrobeStack extends cdk.Stack {
     httpApi.addRoutes({
       path: '/wishlist/{wishId}/acquire',
       methods: [apigwv2.HttpMethod.POST],
+      integration: wishlistIntegration,
+      authorizer: firebaseAuthorizer,
+    });
+
+    httpApi.addRoutes({
+      path: '/wishlist/{wishId}/images',
+      methods: [apigwv2.HttpMethod.PUT],
       integration: wishlistIntegration,
       authorizer: firebaseAuthorizer,
     });

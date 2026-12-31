@@ -763,6 +763,7 @@ GET    /wishlist
 POST   /wishlist
 GET    /wishlist/{wishId}
 PATCH  /wishlist/{wishId}
+PUT    /wishlist/{wishId}/images
 DELETE /wishlist/{wishId}
 GET    /wishlist/{wishId}/shopping-links
 POST   /wishlist/uploads
@@ -849,11 +850,11 @@ Wish-scoped related shopping (WARDROBE-302). Same ShoppingLinksFn pipeline, quer
 
 #### `PATCH /wishlist/{wishId}`
 
-At least one field required. `null` / `""` clears optional fields (`category`, `subcategory`, `link`, `price`, `notes`, `imageKey`). Replacing `imageKey` deletes the previous object best-effort. **200** Wish DTO. **404** `WISH_NOT_FOUND`.
+At least one field required. `null` / `""` clears optional fields (`category`, `subcategory`, `link`, `price`, `notes`, `imageKey`). Replacing `imageKey` deletes the previous cover object best-effort and keeps extra photos. **200** Wish DTO. **404** `WISH_NOT_FOUND`. Extra photos are set with `PUT /wishlist/{wishId}/images` (WARDROBE-306).
 
 #### `DELETE /wishlist/{wishId}`
 
-**204** empty body. Deletes the wish row and best-effort deletes its image **and** try-on render prefix (`users/{uid}/wishlist/{wishId}/renders/`). **404** `WISH_NOT_FOUND`.
+**204** empty body. Deletes the wish row and best-effort deletes all of its stored photo objects **and** try-on render prefix (`users/{uid}/wishlist/{wishId}/renders/`). **404** `WISH_NOT_FOUND`.
 
 #### `POST /wishlist/uploads`
 
@@ -905,6 +906,7 @@ GET    /wardrobes/{wardrobeId}/items
 GET    /wardrobes/{wardrobeId}/items/{itemId}
 GET    /items/{itemId}
 PATCH  /wardrobes/{wardrobeId}/items/{itemId}
+PUT    /wardrobes/{wardrobeId}/items/{itemId}/images
 DELETE /wardrobes/{wardrobeId}/items/{itemId}
 POST   /wardrobes/{wardrobeId}/items/{itemId}/reprocess
 POST   /wardrobes/{wardrobeId}/items/{itemId}/render
@@ -951,7 +953,7 @@ Create body (`name`, `category`, and `imageKey` required):
 
 `category` must be one of `TOP`, `BOTTOM`, `DRESS`, `OUTERWEAR`, `SHOES`, `ACCESSORY`, `BAG`. `imageKey` must be under `users/{uid}/uploads/` or another path owned by the authenticated user. `acquiredAt` is optional — see **Acquired date** below.
 
-Create writes the DynamoDB item first, then sends `PROCESS_WARDROBE_ITEM` to the processing queue (`{ jobType, userId, wardrobeId, itemId, originalImageKey }`). Identity in that message comes from the Firebase authorizer, never from a body `userId`. Create returns `201` with the Flutter `ClothingItem` DTO (`itemId`, `wardrobeId`, `name`, `category`, optional `subcategory` / `colours` / `brand` / `acquiredAt`, `image.originalKey`, short-lived `originalImageUrl`, `processingStatus: PENDING`, ISO 8601 timestamps). Empty `subcategory` is soft-omitted on create (`null` / `""` are not stored). If enqueue fails, the request fails with `500 INTERNAL_ERROR` and the item is rolled back so the client can retry. List and get use the same DTO (Flutter `ItemListResponse` is `{ "items": [...] }`), including `processingStatus` and optional `processingError` on `FAILED` (WARDROBE-59). Missing or other-user wardrobes return `404` `WARDROBE_NOT_FOUND`. Missing items return `404` `ITEM_NOT_FOUND`. Delete returns `204`. Same-user move / copy of a terminal item (`READY` / `FAILED`) is WARDROBE-118 — see **Move / copy across wardrobes** below.
+Create writes the DynamoDB item first, then sends `PROCESS_WARDROBE_ITEM` to the processing queue (`{ jobType, userId, wardrobeId, itemId, originalImageKey }`). Identity in that message comes from the Firebase authorizer, never from a body `userId`. Create returns `201` with the Flutter `ClothingItem` DTO (`itemId`, `wardrobeId`, `name`, `category`, optional `subcategory` / `colours` / `brand` / `acquiredAt`, `image.originalKey`, short-lived `originalImageUrl`, `processingStatus: PENDING`, ISO 8601 timestamps). Empty `subcategory` is soft-omitted on create (`null` / `""` are not stored). If enqueue fails, the request fails with `500 INTERNAL_ERROR` and the item is rolled back so the client can retry. List and get use the same DTO (Flutter `ItemListResponse` is `{ "items": [...] }`), including `processingStatus` and optional `processingError` on `FAILED` (WARDROBE-59). Missing or other-user wardrobes return `404` `WARDROBE_NOT_FOUND`. Missing items return `404` `ITEM_NOT_FOUND`. Delete returns `204` and best-effort deletes the item's stored photo objects (cover, extras, processed cutout). Same-user move / copy of a terminal item (`READY` / `FAILED`) is WARDROBE-118 — see **Move / copy across wardrobes** below.
 
 `GET /items/{itemId}` (WARDROBE-173) is a Firebase-authorized read for the web item page. It walks only the caller's wardrobes and returns the same Flutter `ClothingItem` DTO as the nested get (`originalImageUrl` / `processedImageUrl` / `image.*` unchanged). Another user's item id is `404` `ITEM_NOT_FOUND`. There is no list pagination (`nextCursor` is still later). Virtual Try On photos are already signed on this DTO: `renderImageUrls[]`, `renderHistory[].imageUrl` (with `createdAt`), and `render.imageUrl`. `imageKey` is for `DELETE .../items/{itemId}/renders` only.
 
@@ -985,7 +987,35 @@ PATCH /wardrobes/{wardrobeId}/items/{itemId}
 
 Outfit and share previews resolve live from the item (`processedKey` then `originalKey`). They do not store a copy of the clothing-item photo key, so they pick up the replacement on the next read. Existing Virtual Try On render keys are left alone.
 
-#### Clothing-item image URLs (WARDROBE-54)
+#### Multiple reference photos (WARDROBE-306)
+
+Clothing items and wishes hold up to 5 original photos. The first photo is the cover and stays in the existing `image` field (`image.originalKey`, plus `processedKey` on items). Legacy single-image rows keep working with no migration.
+
+Upload each photo through the existing presign routes (`POST /uploads` for items, `POST /wishlist/uploads` for wishes), then replace the ordered set in one call:
+
+```http
+PUT /wardrobes/{wardrobeId}/items/{itemId}/images
+PUT /wishlist/{wishId}/images
+```
+
+```json
+{ "keys": ["users/{uid}/uploads/front.jpg", "users/{uid}/uploads/back.jpg"] }
+```
+
+`keys` is 1 to 5 owned object keys in display order. The first key is the cover. One call adds, removes, reorders, or sets the cover.
+
+| Case | Result |
+| --- | --- |
+| Valid owned keys, objects exist | `200` item or wish DTO. Cover is `keys[0]`. Dropped S3 objects are deleted. Keys still in use are not. |
+| Cover changed (items) | Same background-removal-only path as WARDROBE-153 (never classify or recolour). Unchanged cover does not enqueue processing. |
+| Empty `keys`, more than 5, or duplicates | `400 VALIDATION_ERROR` |
+| Key not under the caller's prefix | `400 VALIDATION_ERROR` |
+| HeadObject missing | `400 VALIDATION_ERROR` (`keys[n] does not exist.`) |
+| Unknown or other-user item / wish | `404 ITEM_NOT_FOUND` / `WISH_NOT_FOUND` (or `WARDROBE_NOT_FOUND` for a foreign wardrobe). Never leaks whether a foreign row exists. |
+
+GET / list / update responses add optional `images: [{ "key", "url" }]` in order, cover first. `url` is a short-lived presigned GET. `image`, `originalImageUrl`, and `processedImageUrl` are unchanged. Rows with no stored extra photos omit `images`; clients treat a missing field as `[cover]`. Extra photos do not count toward item limits or Premium gating.
+
+Deleting an item or wish also deletes all of its stored photo objects. Try-on uses every photo of each garment as Gemini reference images on the item, wish, and outfit paths. The try-on / shopping cache fingerprint includes the ordered key list so a reorder is not a stale hit.
 
 #### Clothing-item image URLs (WARDROBE-54)
 
@@ -1007,6 +1037,10 @@ The media bucket stays private. Create / list / get / PATCH return short-lived *
   },
   "originalImageUrl": "https://...presigned GetObject for originalKey...",
   "processedImageUrl": "https://...presigned GetObject for processedKey...",
+  "images": [
+    { "key": "users/{uid}/uploads/front.jpg", "url": "https://...presigned GetObject..." },
+    { "key": "users/{uid}/uploads/back.jpg", "url": "https://...presigned GetObject..." }
+  ],
   "processingStatus": "READY",
   "createdAt": "2026-09-03T18:45:00.000Z",
   "updatedAt": "2026-09-03T18:45:00.000Z"
@@ -1019,6 +1053,7 @@ The media bucket stays private. Create / list / get / PATCH return short-lived *
 | `originalImageUrl` | Whenever `originalKey` exists (`PENDING` / `PROCESSING` / `READY` / `FAILED`) — 15-minute (`expiresIn` **900**) presigned GET via `createPresignedGetUrl` |
 | `image.processedKey` | After background removal writes `processed.png` (typically `READY`). Omitted when `BACKGROUND_REMOVAL_ENABLED` is off (WARDROBE-62 default) — Flutter still has `originalKey` / `originalImageUrl` |
 | `processedImageUrl` | Whenever `processedKey` exists — same 900s presigned GET. Both URLs are returned when both keys exist so Flutter can prefer processed |
+| `images` | WARDROBE-306 — ordered `{ key, url }` when extra photos are stored. Omitted for single-image rows. Cover is `images[0]` and still equals `image.originalKey` |
 | `processingError` | `FAILED` only — short worker reason (`originalImageKey` mismatch, permanent Gemini / image error, or exhausted retries). Omitted on PENDING / PROCESSING / READY |
 | `render` / `renderHistory` / `renderImageUrls` | After a Virtual Try On is requested (WARDROBE-150). Same fields and soft-omit rules as outfit try-on. See **Item Virtual Try On / render**. |
 

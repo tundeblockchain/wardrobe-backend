@@ -1,5 +1,6 @@
 import { Errors } from '../../shared/errors';
 import { logger } from '../../shared/logger';
+import { toReferencePhotoDtos } from '../../shared/reference-photos';
 import { createPresignedGetUrl } from '../../shared/s3';
 import {
   ClothingCategory,
@@ -54,6 +55,10 @@ export async function toWishDto(item: DynamoItem): Promise<Wish> {
     if (originalImageUrl) {
       dto.originalImageUrl = originalImageUrl;
     }
+  }
+  const images = await toReferencePhotoDtos(item);
+  if (images) {
+    dto.images = images;
   }
   if (typeof item.link === 'string' && item.link.trim()) {
     dto.link = item.link;
