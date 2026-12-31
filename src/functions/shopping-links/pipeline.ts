@@ -12,6 +12,7 @@ import {
   isFreshShoppingCache,
   lookupShoppingCacheKey,
   newShoppingCacheEntry,
+  shoppingCacheRowId,
 } from './cache';
 import {
   ItemImageBytes,
@@ -88,7 +89,7 @@ export async function resolveItemShoppingLinks(
   const cache = deps.cache ?? createDynamoShoppingCacheStore();
   const nowMs = (deps.nowMs ?? Date.now)();
   const lookupKey = lookupShoppingCacheKey(item, userId);
-  const stored = await cache.read(userId, String(item.itemId));
+  const stored = await cache.read(userId, shoppingCacheRowId(item));
 
   if (isFreshShoppingCache(stored, lookupKey, nowMs)) {
     return resultFromCache(stored);

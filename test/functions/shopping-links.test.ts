@@ -45,7 +45,10 @@ jest.mock('@aws-sdk/client-s3', () => ({
 }));
 
 import { handleShoppingLinks, handler } from '../../src/functions/shopping-links/handler';
-import { lookupShoppingCacheKey } from '../../src/functions/shopping-links/cache';
+import {
+  lookupShoppingCacheKey,
+  shoppingCacheRowId,
+} from '../../src/functions/shopping-links/cache';
 import { dynamoEntitlement, isEntitlementGet } from '../helpers/entitlements';
 import {
   DEFAULT_OPENAI_SHOPPING_ENDPOINT,
@@ -61,6 +64,7 @@ const OWNER_ID = 'firebase-uid-owner';
 const OTHER_ID = 'firebase-uid-other';
 const WARDROBE_ID = 'wd_abc123xyz0';
 const ITEM_ID = 'item_xyz123abcd';
+const WISH_ID = 'wish_abc123xyz0';
 
 interface Command {
   _op: 'Put' | 'Get' | 'Query' | 'Update' | 'Delete';
@@ -135,10 +139,11 @@ function dynamoClothingItem(
 }
 
 function event(options: {
-  path?: 'item' | 'home';
+  path?: 'item' | 'home' | 'wish';
   method?: string;
   wardrobeId?: string;
   itemId?: string;
+  wishId?: string;
   sub?: string | null;
   query?: Record<string, string | undefined>;
 } = {}): APIGatewayProxyEventV2 {
@@ -149,6 +154,42 @@ function event(options: {
       : {
           lambda: { sub: options.sub ?? OWNER_ID },
         };
+
+  if (options.path === 'wish') {
+    const wishId = options.wishId ?? WISH_ID;
+    const rawPath = `/wishlist/${wishId}/shopping-links`;
+    const routeKey = `${method} /wishlist/{wishId}/shopping-links`;
+    const query = options.query ?? {};
+    return {
+      version: '2.0',
+      routeKey,
+      rawPath,
+      rawQueryString: '',
+      headers: { authorization: 'Bearer unused-in-handler' },
+      pathParameters: { wishId },
+      queryStringParameters: Object.keys(query).length > 0 ? query : undefined,
+      requestContext: {
+        accountId: '123',
+        apiId: 'api',
+        domainName: 'example.com',
+        domainPrefix: 'example',
+        http: {
+          method,
+          path: rawPath,
+          protocol: 'HTTP/1.1',
+          sourceIp: '127.0.0.1',
+          userAgent: 'jest',
+        },
+        requestId: 'req-1',
+        routeKey,
+        stage: '$default',
+        time: 'now',
+        timeEpoch: 0,
+        authorizer,
+      },
+      isBase64Encoded: false,
+    } as unknown as APIGatewayProxyEventV2;
+  }
 
   if (options.path === 'home') {
     const rawPath = '/shopping-links';
@@ -270,15 +311,63 @@ function happyVendors() {
 }
 
 function memoryCache(seed: ShoppingCacheEntry[] = []): ShoppingCacheStore {
-  const rows = new Map(seed.map((entry) => [`${entry.userId}:${entry.itemId}`, entry]));
+  const rowKey = (userId: string, id: string) => `${userId}:${id}`;
+  const rows = new Map(
+    seed.map((entry) => [
+      rowKey(entry.userId, entry.cacheId ?? entry.itemId),
+      entry,
+    ]),
+  );
   return {
     async read(userId, itemId) {
-      return rows.get(`${userId}:${itemId}`);
+      return rows.get(rowKey(userId, itemId));
     },
     async write(entry) {
-      rows.set(`${entry.userId}:${entry.itemId}`, entry);
+      rows.set(rowKey(entry.userId, entry.cacheId ?? entry.itemId), entry);
     },
   };
+}
+
+function dynamoWish(overrides: Partial<DynamoItem> = {}): DynamoItem {
+  return {
+    PK: `USER#${OWNER_ID}`,
+    SK: `WISH#${WISH_ID}`,
+    entityType: 'WISH',
+    userId: OWNER_ID,
+    wishId: WISH_ID,
+    name: 'Navy zip hoodie',
+    category: 'TOP',
+    originalKey: `users/${OWNER_ID}/wishlist/uploads/hoodie.jpg`,
+    createdAt: '2026-12-31T12:00:00.000Z',
+    updatedAt: '2026-12-31T12:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function wishShoppingSource(wish: DynamoItem = dynamoWish()): DynamoItem {
+  return {
+    ...wish,
+    itemId: String(wish.wishId),
+    wardrobeId: '',
+  };
+}
+
+function mockOwnedWish(wish: DynamoItem = dynamoWish()) {
+  mockSend.mockImplementation(async (command: Command) => {
+    if (isEntitlementGet(command)) {
+      throw new Error('shopping-links must not read ENTITLEMENT');
+    }
+    if (command._op === 'Get' && command.input.Key?.SK === `WISH#${WISH_ID}`) {
+      return { Item: wish };
+    }
+    if (command._op === 'Get' && command.input.Key?.SK?.startsWith('SHOPPING#')) {
+      return {};
+    }
+    if (command._op === 'Put') {
+      return {};
+    }
+    throw new Error(`unexpected op ${command._op} ${command.input.Key?.SK}`);
+  });
 }
 
 describe('shopping-links handler (WARDROBE-96)', () => {
@@ -672,6 +761,245 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       );
       expect(result.statusCode).toBe(200);
       expect(bodyOf(result)).toEqual({ items: [] });
+    });
+  });
+
+  describe('GET /wishlist/{wishId}/shopping-links (WARDROBE-302)', () => {
+    it('returns the same JSON shape as the item endpoint', async () => {
+      const itemDeps = happyVendors();
+      const wishDeps = happyVendors();
+
+      mockSend.mockImplementation(async (command: Command) => {
+        if (isEntitlementGet(command)) {
+          throw new Error('shopping-links must not read ENTITLEMENT');
+        }
+        if (command._op === 'Get' && command.input.Key?.SK === `WARDROBE#${WARDROBE_ID}`) {
+          return { Item: dynamoWardrobe() };
+        }
+        if (command._op === 'Get' && command.input.Key?.SK === `ITEM#${ITEM_ID}`) {
+          return { Item: dynamoClothingItem() };
+        }
+        if (command._op === 'Get' && command.input.Key?.SK === `WISH#${WISH_ID}`) {
+          return { Item: dynamoWish() };
+        }
+        if (command._op === 'Get' && command.input.Key?.SK?.startsWith('SHOPPING#')) {
+          return {};
+        }
+        if (command._op === 'Put') {
+          return {};
+        }
+        throw new Error(`unexpected op ${command._op} ${command.input.Key?.SK}`);
+      });
+
+      const itemResult = asResult(await handleShoppingLinks(event(), itemDeps));
+      const wishResult = asResult(
+        await handleShoppingLinks(event({ path: 'wish' }), wishDeps),
+      );
+
+      expect(itemResult.statusCode).toBe(200);
+      expect(wishResult.statusCode).toBe(200);
+      const itemBody = bodyOf(itemResult) as ShoppingLinksItemResult;
+      const wishBody = bodyOf(wishResult) as ShoppingLinksItemResult;
+      expect(Object.keys(wishBody).sort()).toEqual(Object.keys(itemBody).sort());
+      expect(Object.keys(wishBody.links[0]).sort()).toEqual(
+        Object.keys(itemBody.links[0]).sort(),
+      );
+      expect(JSON.stringify(wishBody)).not.toContain('null');
+      expect(wishBody).toEqual({
+        itemId: WISH_ID,
+        wardrobeId: '',
+        keywords: ['black nike t-shirt'],
+        cached: false,
+        links: [
+          {
+            title: 'Nike Club Tee',
+            url: 'https://www.nike.com/tee',
+            merchant: 'Nike',
+            price: '£24.99',
+            currency: 'GBP',
+            imageUrl: 'https://img.example/tee.jpg',
+          },
+        ],
+      });
+      expect(wishDeps.keywords.extract).toHaveBeenCalledWith({
+        item: expect.objectContaining({
+          name: 'Navy zip hoodie',
+          category: 'TOP',
+          itemId: WISH_ID,
+        }),
+        image: expect.objectContaining({ contentType: 'image/jpeg' }),
+      });
+    });
+
+    it('returns 404 WISH_NOT_FOUND for an unknown wish', async () => {
+      mockSend.mockImplementation(async (command: Command) => {
+        if (command._op === 'Get') {
+          return {};
+        }
+        throw new Error(`unexpected op ${command._op}`);
+      });
+      const result = asResult(
+        await handleShoppingLinks(event({ path: 'wish' }), happyVendors()),
+      );
+      expectEnvelope(result, 404, 'WISH_NOT_FOUND');
+    });
+
+    it('returns 404 WISH_NOT_FOUND for another user\'s wish', async () => {
+      mockSend.mockImplementation(async (command: Command) => {
+        if (command._op === 'Get' && command.input.Key?.PK === `USER#${OWNER_ID}`) {
+          expect(command.input.Key.SK).toBe(`WISH#${WISH_ID}`);
+          return { Item: dynamoWish({ userId: OTHER_ID }) };
+        }
+        return {};
+      });
+      const result = asResult(
+        await handleShoppingLinks(event({ path: 'wish' }), happyVendors()),
+      );
+      expectEnvelope(result, 404, 'WISH_NOT_FOUND');
+      const pks = mockSend.mock.calls.map(
+        (call) => (call[0] as Command).input.Key?.PK,
+      );
+      expect(pks).not.toContain(`USER#${OTHER_ID}`);
+    });
+
+    it('returns cached: true on a wish-scoped cache hit and skips vendors', async () => {
+      mockOwnedWish();
+      const source = wishShoppingSource();
+      const cached: ShoppingCacheEntry = {
+        userId: OWNER_ID,
+        itemId: WISH_ID,
+        wardrobeId: '',
+        cacheId: shoppingCacheRowId(source),
+        cacheKey: lookupShoppingCacheKey(source, OWNER_ID),
+        keywords: ['cached hoodie'],
+        links: [{ title: 'Cached Hoodie', url: 'https://cached.example' }],
+        createdAt: '2026-12-31T00:00:00.000Z',
+        updatedAt: '2026-12-31T00:00:00.000Z',
+        ttl: Math.floor(Date.now() / 1000) + 3600,
+      };
+      const keywords: KeywordExtractor = { extract: jest.fn() };
+      const serp: ShoppingSerpClient = { search: jest.fn() };
+      const result = asResult(
+        await handleShoppingLinks(event({ path: 'wish' }), {
+          keywords,
+          serp,
+          cache: memoryCache([cached]),
+        }),
+      );
+
+      expect(result.statusCode).toBe(200);
+      expect(bodyOf(result)).toEqual({
+        itemId: WISH_ID,
+        wardrobeId: '',
+        keywords: ['cached hoodie'],
+        cached: true,
+        links: [{ title: 'Cached Hoodie', url: 'https://cached.example' }],
+      });
+      expect(keywords.extract).not.toHaveBeenCalled();
+      expect(serp.search).not.toHaveBeenCalled();
+    });
+
+    it('does not hit an item cache row that shares the wish id string', async () => {
+      mockOwnedWish();
+      const itemRow: ShoppingCacheEntry = {
+        userId: OWNER_ID,
+        itemId: WISH_ID,
+        wardrobeId: WARDROBE_ID,
+        cacheKey: 'item-row',
+        keywords: ['from item cache'],
+        links: [{ title: 'Item Tee', url: 'https://item.example' }],
+        createdAt: '2026-12-31T00:00:00.000Z',
+        updatedAt: '2026-12-31T00:00:00.000Z',
+        ttl: Math.floor(Date.now() / 1000) + 3600,
+      };
+      const deps = happyVendors();
+      const result = asResult(
+        await handleShoppingLinks(event({ path: 'wish' }), {
+          ...deps,
+          cache: memoryCache([itemRow]),
+        }),
+      );
+      expect(result.statusCode).toBe(200);
+      expect(bodyOf(result)).toEqual(
+        expect.objectContaining({
+          itemId: WISH_ID,
+          cached: false,
+          keywords: ['black nike t-shirt'],
+        }),
+      );
+      expect(deps.keywords.extract).toHaveBeenCalled();
+    });
+
+    it('writes Dynamo cache under SHOPPING#WISH#{wishId}', async () => {
+      mockOwnedWish();
+      const { cache: _ignored, ...deps } = happyVendors();
+      const result = asResult(
+        await handleShoppingLinks(event({ path: 'wish' }), deps),
+      );
+      expect(result.statusCode).toBe(200);
+
+      const commands = mockSend.mock.calls.map((call) => call[0] as Command);
+      const cacheGets = commands.filter(
+        (command) =>
+          command._op === 'Get' && command.input.Key?.SK?.startsWith('SHOPPING#'),
+      );
+      expect(cacheGets.map((command) => command.input.Key?.SK)).toEqual([
+        `SHOPPING#WISH#${WISH_ID}`,
+      ]);
+      const put = commands.find((command) => command._op === 'Put');
+      expect(put?.input.Item?.SK).toBe(`SHOPPING#WISH#${WISH_ID}`);
+      expect(put?.input.Item?.itemId).toBe(WISH_ID);
+      expect(put?.input.Item?.entityType).toBe('SHOPPING_CACHE');
+    });
+
+    it('continues with metadata only when the wish has no image', async () => {
+      mockOwnedWish(dynamoWish({ originalKey: undefined }));
+      const deps = happyVendors();
+      const result = asResult(
+        await handleShoppingLinks(event({ path: 'wish' }), deps),
+      );
+      expect(result.statusCode).toBe(200);
+      expect(deps.getImage).not.toHaveBeenCalled();
+      expect(deps.keywords.extract).toHaveBeenCalledWith({
+        item: expect.objectContaining({
+          name: 'Navy zip hoodie',
+          category: 'TOP',
+        }),
+        image: undefined,
+      });
+    });
+
+    it('accepts linksPerItem and rejects invalid query values like the item endpoint', async () => {
+      mockOwnedWish();
+      const deps = happyVendors();
+      const okResult = asResult(
+        await handleShoppingLinks(
+          event({ path: 'wish', query: { linksPerItem: '3' } }),
+          deps,
+        ),
+      );
+      expect(okResult.statusCode).toBe(200);
+      expect(deps.serp.search).toHaveBeenCalledWith(
+        expect.objectContaining({ maxLinks: 3 }),
+      );
+
+      const invalid = asResult(
+        await handleShoppingLinks(
+          event({ path: 'wish', query: { linksPerItem: '0' } }),
+          happyVendors(),
+        ),
+      );
+      expectEnvelope(invalid, 400, 'VALIDATION_ERROR');
+    });
+
+    it('namespaces wish cache fingerprints away from item rows', () => {
+      const item = dynamoClothingItem();
+      const wish = wishShoppingSource();
+      expect(shoppingCacheRowId(item)).toBe(ITEM_ID);
+      expect(shoppingCacheRowId(wish)).toBe(`WISH#${WISH_ID}`);
+      expect(lookupShoppingCacheKey(item, OWNER_ID)).not.toBe(
+        lookupShoppingCacheKey(wish, OWNER_ID),
+      );
     });
   });
 });

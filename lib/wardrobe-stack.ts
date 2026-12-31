@@ -573,7 +573,7 @@ export class WardrobeStack extends cdk.Stack {
     // Recommendations are derived and never persisted — read wardrobe + items only.
     table.grantReadData(recommendationsFn);
     aiRecommenderSecret.grantRead(recommendationsFn);
-    // Shopping links read wardrobe/items and write a 24h cache row.
+    // Shopping links read wardrobe/items/wishes and write a 24h cache row.
     table.grant(shoppingLinksFn, 'dynamodb:GetItem', 'dynamodb:Query', 'dynamodb:PutItem');
     openaiShoppingSecret.grantRead(shoppingLinksFn);
     brightDataSecret.grantRead(shoppingLinksFn);
@@ -1135,6 +1135,15 @@ export class WardrobeStack extends cdk.Stack {
 
     httpApi.addRoutes({
       path: '/shopping-links',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: shoppingLinksIntegration,
+      authorizer: firebaseAuthorizer,
+    });
+
+    // WARDROBE-302 wish-scoped shopping links. Same ShoppingLinksFn
+    // (OpenAI + Bright Data + 24h cache) as the item route.
+    httpApi.addRoutes({
+      path: '/wishlist/{wishId}/shopping-links',
       methods: [apigwv2.HttpMethod.GET],
       integration: shoppingLinksIntegration,
       authorizer: firebaseAuthorizer,

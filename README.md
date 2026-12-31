@@ -33,7 +33,7 @@ Working in this first cut:
 - Outfit CRUD (nested under a wardrobe) plus async try-on / render (`PENDING` → worker → `READY` / `FAILED`). `GET /outfits` lists across the caller's wardrobes (WARDROBE-173).
 - Outfit worn-on log (date-only entries for calendar / habit; Flutter WARDROBE-121)
 - Owner-only outfit recommendations for paid tiers (Basic and Premium; WARDROBE-229 / WARDROBE-233 / WARDROBE-235; derived, never auto-saved). Basic and Premium are not product-capped.
-- Related shopping links (OpenAI image→keywords + Bright Data SERP; Free/Basic/Premium — not entitlement-gated)
+- Related shopping links (OpenAI image→keywords + Bright Data SERP; item, wish, and Home routes; Free/Basic/Premium — not entitlement-gated)
 - Share links for a single clothing item or outfit (WARDROBE-126; Flutter WARDROBE-128 / Frontend WARDROBE-127). Growth feature — Free/Basic/Premium, not entitlement-gated. Public preview is unauthenticated.
 - `POST /uploads` (S3 pre-signed PUT URL for clothing items)
 - Wish list CRUD (WARDROBE-244): per-user `WISH` entity, all tiers including Free, 500-wish abuse cap, acquire into a wardrobe as a real clothing item
@@ -764,6 +764,7 @@ POST   /wishlist
 GET    /wishlist/{wishId}
 PATCH  /wishlist/{wishId}
 DELETE /wishlist/{wishId}
+GET    /wishlist/{wishId}/shopping-links
 POST   /wishlist/uploads
 POST   /wishlist/{wishId}/acquire
 POST   /wishlist/{wishId}/render
@@ -841,6 +842,10 @@ Request:
 #### `GET /wishlist/{wishId}`
 
 **200** Wish DTO. **404** `WISH_NOT_FOUND`.
+
+#### `GET /wishlist/{wishId}/shopping-links`
+
+Wish-scoped related shopping (WARDROBE-302). Same ShoppingLinksFn pipeline, query params, and JSON object as the wardrobe-item route so Flutter WARDROBE-303 reuses that parser. See **Related shopping links** below. **404** `WISH_NOT_FOUND` when the wish is missing or belongs to another user.
 
 #### `PATCH /wishlist/{wishId}`
 
@@ -2008,7 +2013,7 @@ Defaults when omitted: model `gpt-4.1-mini`, endpoint `https://api.openai.com/v1
 
 Unit tests inject `fetchSecret` / `httpPost` (or the rule-based strategy) — no live OpenAI calls in CI.
 
-### Related shopping links (WARDROBE-96) — Flutter WARDROBE-95 contract
+### Related shopping links (WARDROBE-96 / WARDROBE-302) — Flutter WARDROBE-95 / WARDROBE-303 contract
 
 Not entitlement-gated. **Free, Basic, and Premium** may call these routes. The handler does **not** read `USER#{uid}/ENTITLEMENT` and never returns `ENTITLEMENT_*`.
 
@@ -2016,12 +2021,14 @@ Identity comes from the Firebase authorizer (`getUserId`). Body or query `userId
 
 ```http
 GET /wardrobes/{wardrobeId}/items/{itemId}/shopping-links
+GET /wishlist/{wishId}/shopping-links
 GET /shopping-links?limit=5&linksPerItem=8
 ```
 
 | Route | Behaviour |
 | --- | --- |
 | Item-scoped | Shopping links for one **owned** item |
+| Wish-scoped | Shopping links for one **owned** wish. Same JSON object as item-scoped so Flutter WARDROBE-303 reuses that parser. `itemId` is the `wishId`; `wardrobeId` is `""` (a wish has no wardrobe). Keywords use the wish image (`originalKey`) plus name / category / subcategory / brand / colours when present. No image follows the item path (metadata only). |
 | Home / mixed | Up to `limit` **recent** items across the caller’s wardrobes (newest `updatedAt` first). Each item returns up to `linksPerItem` cards |
 
 Query params (Home). Blank values are omitted. Invalid values are `400 VALIDATION_ERROR` before Dynamo is queried.
@@ -2031,7 +2038,7 @@ Query params (Home). Blank values are omitted. Invalid values are `400 VALIDATIO
 | `limit` | 5 | 1 | 10 |
 | `linksPerItem` | 8 | 1 | 12 |
 
-Item-scoped also accepts `linksPerItem` (same bounds). `limit` is ignored there unless present and invalid (`400`).
+Item-scoped and wish-scoped also accept `linksPerItem` (same bounds). `limit` is ignored there unless present and invalid (`400`).
 
 #### Link object (soft-omit unset; never `null`)
 
@@ -2096,14 +2103,15 @@ Home returns a section only for items that were considered. If every considered 
 | Missing token | 401 | `UNAUTHENTICATED` |
 | Missing / other-user wardrobe | 404 | `WARDROBE_NOT_FOUND` |
 | Missing / other-user item | 404 | `ITEM_NOT_FOUND` |
+| Missing / other-user wish | 404 | `WISH_NOT_FOUND` |
 | Invalid `limit` / `linksPerItem` | 400 | `VALIDATION_ERROR` |
 | OpenAI / Bright Data errors, timeouts, missing or placeholder secrets, parse failures | **200** | empty `links` (item-scoped) or omitted Home rows / `items: []`. Optional per-item `warning.code = SHOPPING_UPSTREAM_UNAVAILABLE` |
 
-Never 5xx for upstream blips. Missing wardrobe/item stays 404 (not a soft-fail).
+Never 5xx for upstream blips. Missing wardrobe/item/wish stays 404 (not a soft-fail). Foreign wishes are looked up only under the caller’s `USER#` partition — the API never reveals whether another user’s wish id exists.
 
 #### Pipeline (server-side only)
 
-1. Load item metadata (name, category, subcategory, colours, brand, AI detections when present) and the item image from S3 (**processed key preferred**, else original).
+1. Load item or wish metadata (name, category, subcategory, colours, brand, AI detections when present) and the image from S3 (**processed key preferred**, else original). A wish typically has only `originalKey`.
 2. Call **OpenAI** vision/chat (`gpt-4.1-mini` default) on the image + metadata → search keywords.
 3. Call **Bright Data SERP API** (`POST https://api.brightdata.com/request`, `format: "json"`) with Google Shopping (`tbm=shop`, `brd_json=json`). Do not send `udm=28` — Bright Data’s shopping parser keys off `tbm=shop`, and `format: "raw"` returns HTML (WARDROBE-98).
 4. Map SERP products onto the Link DTO.
@@ -2180,12 +2188,15 @@ DynamoDB single-table row, **TTL 24h**:
 
 ```text
 PK  USER#{uid}
-SK  SHOPPING#{itemId}
+SK  SHOPPING#{itemId}          item-scoped (WARDROBE-96)
+SK  SHOPPING#WISH#{wishId}     wish-scoped (WARDROBE-302)
 entityType  SHOPPING_CACHE
 ttl         unix seconds (Dynamo TTL attribute)
 ```
 
-**Cache key** = SHA-256 of `userId` + `itemId` + preferred image object key + a stable metadata fingerprint (name / category / subcategory / colours / brand). Keywords and the SERP query are stored on the row (so a cache hit skips OpenAI and Bright Data). Changing the image key or those metadata fields is a miss.
+Wish cache rows are namespaced so they never collide with item rows. Wish fingerprints also include a `wish` prefix.
+
+**Cache key** = SHA-256 of `userId` + `itemId` (wish-scoped: the `wishId`) + preferred image object key + a stable metadata fingerprint (name / category / subcategory / colours / brand). Keywords and the SERP query are stored on the row (so a cache hit skips OpenAI and Bright Data). Changing the image key or those metadata fields is a miss.
 
 - Fresh match → `cached: true`, no vendor calls.
 - **Stale-while-error:** if OpenAI or Bright Data fails and a prior cache row exists for that item — even if **expired** or the fingerprint no longer matches — that row is returned (`cached: true`) plus `warning: SHOPPING_UPSTREAM_UNAVAILABLE` instead of empty links.
@@ -2748,6 +2759,7 @@ USER#{uid}                 ENTITLEMENT#COMP           (operator comp Premium; WA
 USER#{uid}                 WARDROBE#{wardrobeId}
 USER#{uid}                 AIPROFILE#{aiProfileId}    (omitted — sparse)
 USER#{uid}                 SHOPPING#{itemId}          (24h TTL cache)
+USER#{uid}                 SHOPPING#WISH#{wishId}     (24h TTL cache; WARDROBE-302)
 USER#{uid}                 EVENT#{eventId}            (30d TTL inbox)
 USER#{uid}                 DEVICE#{deviceId}          (FCM token)
 STRIPE_EVENT#{eventId}     PROCESSED                  (90d TTL; WARDROBE-190)
@@ -2811,7 +2823,7 @@ src/functions/
   wishlist/            CRUD + acquire (WARDROBE-244) + POST/GET render (WARDROBE-253)
   shares/              item/outfit share tokens + public preview (WARDROBE-126)
   recommendations/     owner-only derived outfits; OpenAI (default) + rule-based fallback
-  shopping-links/      owner-only related shopping (WARDROBE-96); OpenAI keywords + Bright Data SERP
+  shopping-links/      owner-only related shopping (WARDROBE-96 / WARDROBE-302); OpenAI keywords + Bright Data SERP
   uploads/
   ai-profiles/         CRUD + PERSONAL refs (43/44); generic catalog seed (45); body context (80); label/notes (158)
   processing/          Gemini helpers, bg-remove, classify, colour-detect, try-on, pipeline

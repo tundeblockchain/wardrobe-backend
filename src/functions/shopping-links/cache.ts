@@ -13,6 +13,11 @@ export interface ShoppingCacheEntry {
   userId: string;
   itemId: string;
   wardrobeId: string;
+  /**
+   * Dynamo SK suffix (`shoppingCacheSk`). Items use `itemId`; wishes use
+   * `WISH#{wishId}` so rows never collide (WARDROBE-302). Not persisted.
+   */
+  cacheId?: string;
   cacheKey: string;
   imageKey?: string;
   keywords: string[];
@@ -39,6 +44,17 @@ export function shoppingCacheTtlSeconds(): number {
     : SHOPPING_LINKS_CACHE_TTL_SECONDS;
 }
 
+/**
+ * Dynamo SK suffix for a shopping-cache row. Wish rows are namespaced
+ * `WISH#{wishId}` so they never share `SHOPPING#{itemId}` (WARDROBE-302).
+ */
+export function shoppingCacheRowId(item: DynamoItem): string {
+  if (item.entityType === 'WISH') {
+    return `WISH#${String(item.wishId ?? item.itemId)}`;
+  }
+  return String(item.itemId);
+}
+
 export function buildShoppingCacheKey(input: {
   userId: string;
   itemId: string;
@@ -49,15 +65,20 @@ export function buildShoppingCacheKey(input: {
 }): string {
   const metadata = input.item ? itemMetadataForKeywords(input.item) : {};
   const keywords = (input.keywords ?? []).map((word) => word.trim().toLowerCase()).sort();
-  const payload = [
+  const parts = [
     input.userId,
     input.itemId,
     input.imageKey ?? '',
     JSON.stringify(metadata),
     keywords.join('|'),
     input.query ?? '',
-  ].join('\0');
-  return createHash('sha256').update(payload).digest('hex');
+  ];
+  // Wish fingerprints are namespaced so they never match an item row
+  // with the same metadata. Item payload stays unchanged (WARDROBE-96).
+  if (input.item?.entityType === 'WISH') {
+    parts.unshift('wish');
+  }
+  return createHash('sha256').update(parts.join('\0')).digest('hex');
 }
 
 export function lookupShoppingCacheKey(item: DynamoItem, userId: string): string {
@@ -137,7 +158,7 @@ export function createDynamoShoppingCacheStore(): ShoppingCacheStore {
       try {
         await putItem({
           PK: keys.userPk(entry.userId),
-          SK: keys.shoppingCacheSk(entry.itemId),
+          SK: keys.shoppingCacheSk(entry.cacheId ?? entry.itemId),
           entityType: 'SHOPPING_CACHE',
           userId: entry.userId,
           itemId: entry.itemId,
@@ -175,7 +196,8 @@ export function newShoppingCacheEntry(input: {
   const entry: ShoppingCacheEntry = {
     userId: input.userId,
     itemId: String(input.item.itemId),
-    wardrobeId: String(input.item.wardrobeId),
+    wardrobeId: String(input.item.wardrobeId ?? ''),
+    cacheId: shoppingCacheRowId(input.item),
     cacheKey: input.cacheKey,
     keywords: input.keywords,
     query: input.query,
