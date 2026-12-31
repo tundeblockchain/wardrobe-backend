@@ -22,6 +22,7 @@ import {
   currentRenderAfterDelete,
   newestFirstHistory,
   removeHistoryEntry,
+  renderPoseId,
   seedHistoryFromCurrentRender,
   toOutfitRender,
   toRenderHistory,
@@ -49,6 +50,25 @@ describe('outfit render history helpers (WARDROBE-85)', () => {
     } else {
       process.env.MEDIA_BUCKET_NAME = originalBucket;
     }
+  });
+
+  it('keeps poseId on the stored render record but off the Flutter DTO', () => {
+    const stored = {
+      status: 'READY',
+      aiProfileId: 'profile_generic_01',
+      imageKey: OLD_KEY,
+      renderId: 'rend_new1abcd',
+      poseId: 'three_quarter_hand_on_hip',
+    };
+
+    expect(renderPoseId(stored)).toBe('three_quarter_hand_on_hip');
+    expect(toOutfitRender(stored)).toEqual({
+      status: 'READY',
+      aiProfileId: 'profile_generic_01',
+      imageKey: OLD_KEY,
+    });
+    expect(toOutfitRender(stored)).not.toHaveProperty('poseId');
+    expect(toOutfitRender(stored)).not.toHaveProperty('renderId');
   });
 
   it('parses stored history and drops invalid / duplicate keys', () => {

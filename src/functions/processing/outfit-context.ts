@@ -8,10 +8,15 @@ import {
   GarmentAiMetadata,
 } from '../../shared/types';
 import { formatAiProfileBodyContextForPrompt } from '../ai-profiles/body-context';
+import {
+  buildTryOnPosePromptLines,
+  selectTryOnPose,
+  type TryOnPose,
+} from './try-on-pose';
 
 /**
  * WARDROBE-75 — ground try-on in the outfit's actual garments.
- * WARDROBE-304 — shared three-quarter fashion pose for every try-on path.
+ * WARDROBE-304 — one seeded fashion pose per try-on (see try-on-pose.ts).
  *
  * The worker already loads each clothing item. This module reads the
  * existing category / subcategory (user fields first, AI detected as
@@ -21,7 +26,7 @@ import { formatAiProfileBodyContextForPrompt } from '../ai-profiles/body-context
  *      incompatible layering (e.g. jeans on a dress)
  *
  * Item, wish (RENDER_WISH), and outfit try-on all call `buildTryOnPrompt`,
- * so pose lives in one constant rather than three copies.
+ * so pose selection lives in one helper rather than three copies.
  */
 
 const ONE_PIECE_SUBCATEGORIES = new Set<ClothingSubcategory>([
@@ -45,20 +50,6 @@ const TOP_SUBCATEGORIES = new Set<ClothingSubcategory>([
   'SWEATER',
   'HOODIE',
 ]);
-
-/**
- * WARDROBE-304 — fashion e-commerce pose so hip / waist / chest silhouette
- * is visible. Shared by item, wish, and outfit try-on via `buildTryOnPrompt`.
- * One image only — not a multi-angle front/side pair.
- */
-export const TRY_ON_POSE_PROMPT_LINES: readonly string[] = [
-  'Pose:',
-  '- Natural three-quarter fashion e-commerce pose: stand turned about 20-30 degrees from the camera, not dead-on front.',
-  '- Full body from head to feet.',
-  '- The silhouette at the hips, waist, and chest is clearly visible.',
-];
-
-export const TRY_ON_POSE_INSTRUCTION = TRY_ON_POSE_PROMPT_LINES.join('\n');
 
 export interface OutfitTryOnGarment {
   slot: string;
@@ -151,6 +142,7 @@ export function composeOutfitTryOn(
 export function buildTryOnPrompt(
   composed: OutfitComposeResult,
   bodyContext?: AiProfileBodyContext,
+  pose: TryOnPose = selectTryOnPose(undefined),
 ): string {
   const bodyLines = formatAiProfileBodyContextForPrompt(bodyContext);
   const lines = [
@@ -195,7 +187,7 @@ export function buildTryOnPrompt(
     '- Or keep a simple studio look. Either is fine.',
     '- Lighting on the clothes must match the scene.',
     '',
-    ...TRY_ON_POSE_PROMPT_LINES,
+    ...buildTryOnPosePromptLines(pose),
     '',
     'Return one full-body image. No text, logos, or watermarks.',
   );

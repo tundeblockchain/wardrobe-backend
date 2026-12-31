@@ -43,6 +43,7 @@ jest.mock('../../src/functions/events/record', () => ({
 
 import { PermanentProcessingError } from '../../src/functions/processing/errors';
 import { handler } from '../../src/functions/outfit-render/handler';
+import { selectTryOnPose, TRY_ON_POSE_IDS } from '../../src/functions/processing/try-on-pose';
 
 const OWNER_ID = 'firebase-uid-owner';
 const OTHER_ID = 'firebase-uid-other';
@@ -227,6 +228,10 @@ describe('outfit render worker (WARDROBE-47)', () => {
       aiProfileId: PROFILE_ID,
       imageKey: RENDER_KEY,
     });
+    expect(TRY_ON_POSE_IDS).toContain(renderUpdates()[1].poseId);
+    expect(renderUpdates()[1].poseId).toBe(
+      selectTryOnPose(String(renderUpdates()[1].renderId)).id,
+    );
     expect(mockRunTryOn).toHaveBeenCalledWith({
       userId: OWNER_ID,
       outfitId: OUTFIT_ID,
@@ -772,6 +777,9 @@ describe('item render worker (WARDROBE-150)', () => {
       aiProfileId: PROFILE_ID,
       imageKey: ITEM_RENDER_KEY,
     });
+    expect(renderUpdates()[1].poseId).toBe(
+      selectTryOnPose('rend_item1abcd').id,
+    );
     expect(mockRunItemTryOn).toHaveBeenCalledWith({
       userId: OWNER_ID,
       itemId: TOP_ITEM_ID,
@@ -927,6 +935,9 @@ describe('wish render worker (WARDROBE-253)', () => {
       'PROCESSING',
       'READY',
     ]);
+    expect(renderUpdates()[1].poseId).toBe(
+      selectTryOnPose('rend_wish1abcd').id,
+    );
     expect(mockRunWishTryOn).toHaveBeenCalledWith({
       userId: OWNER_ID,
       wishId: WISH_ID,
