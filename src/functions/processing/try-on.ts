@@ -26,6 +26,7 @@ import {
   composeOutfitTryOn,
   garmentImageLabel,
   personImageLabel,
+  TRY_ON_POSE_INSTRUCTION,
   type OutfitTryOnGarment,
 } from './outfit-context';
 import { AiProfileBodyContext } from '../../shared/types';
@@ -37,8 +38,10 @@ export const DEFAULT_GEMINI_MODEL = DEFAULT_GEMINI_TRY_ON_MODEL;
 export { geminiGenerateContentUrl };
 export type { OutfitTryOnGarment };
 
-const TRY_ON_PROMPT =
-  'Generate a NEW photorealistic fashion photograph of this person wearing the garments. The person image is identity only. Reconstruct each garment on the body with realistic drape. Do not overlay or paste garment images onto the person photo. A cute indoor room is optional. Return one full-body image.';
+const TRY_ON_PROMPT = [
+  'Generate a NEW photorealistic fashion photograph of this person wearing the garments. The person image is identity only. Reconstruct each garment on the body with realistic drape. Do not overlay or paste garment images onto the person photo. A cute indoor room is optional. Return one full-body image.',
+  TRY_ON_POSE_INSTRUCTION,
+].join('\n');
 
 export interface TryOnImage {
   label: string;

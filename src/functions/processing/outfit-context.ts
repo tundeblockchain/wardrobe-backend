@@ -11,6 +11,7 @@ import { formatAiProfileBodyContextForPrompt } from '../ai-profiles/body-context
 
 /**
  * WARDROBE-75 — ground try-on in the outfit's actual garments.
+ * WARDROBE-304 — shared three-quarter fashion pose for every try-on path.
  *
  * The worker already loads each clothing item. This module reads the
  * existing category / subcategory (user fields first, AI detected as
@@ -18,6 +19,9 @@ import { formatAiProfileBodyContextForPrompt } from '../ai-profiles/body-context
  *   1. composes which pieces should actually be worn together
  *   2. builds a Gemini prompt that names those pieces and forbids
  *      incompatible layering (e.g. jeans on a dress)
+ *
+ * Item, wish (RENDER_WISH), and outfit try-on all call `buildTryOnPrompt`,
+ * so pose lives in one constant rather than three copies.
  */
 
 const ONE_PIECE_SUBCATEGORIES = new Set<ClothingSubcategory>([
@@ -41,6 +45,20 @@ const TOP_SUBCATEGORIES = new Set<ClothingSubcategory>([
   'SWEATER',
   'HOODIE',
 ]);
+
+/**
+ * WARDROBE-304 — fashion e-commerce pose so hip / waist / chest silhouette
+ * is visible. Shared by item, wish, and outfit try-on via `buildTryOnPrompt`.
+ * One image only — not a multi-angle front/side pair.
+ */
+export const TRY_ON_POSE_PROMPT_LINES: readonly string[] = [
+  'Pose:',
+  '- Natural three-quarter fashion e-commerce pose: stand turned about 20-30 degrees from the camera, not dead-on front.',
+  '- Full body from head to feet.',
+  '- The silhouette at the hips, waist, and chest is clearly visible.',
+];
+
+export const TRY_ON_POSE_INSTRUCTION = TRY_ON_POSE_PROMPT_LINES.join('\n');
 
 export interface OutfitTryOnGarment {
   slot: string;
@@ -176,6 +194,9 @@ export function buildTryOnPrompt(
     '- You may place the person in a cute, well-lit room in a house (bedroom, living room, or hallway) with soft natural window light.',
     '- Or keep a simple studio look. Either is fine.',
     '- Lighting on the clothes must match the scene.',
+    '',
+    ...TRY_ON_POSE_PROMPT_LINES,
+    '',
     'Return one full-body image. No text, logos, or watermarks.',
   );
 

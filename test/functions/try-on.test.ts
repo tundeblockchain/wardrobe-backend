@@ -1,4 +1,5 @@
 import { PermanentProcessingError, RetryableProcessingError } from '../../src/functions/processing/errors';
+import { TRY_ON_POSE_INSTRUCTION } from '../../src/functions/processing/outfit-context';
 import {
   createGeminiTryOnClient,
   DEFAULT_GEMINI_MODEL,
@@ -9,6 +10,7 @@ import {
   runOutfitTryOn,
   runWishTryOn,
   selectTryOnProfileImageKeys,
+  type TryOnClient,
 } from '../../src/functions/processing/try-on';
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
@@ -21,6 +23,42 @@ const OUTFIT_ID = 'outfit_xyz123ab';
 const PROFILE_KEY = 'shared/ai-profiles/generic/alex/front.png';
 const GARMENT_KEY = `users/${USER_ID}/items/item_top123abcd/processed.png`;
 const RENDER_KEY = `users/${USER_ID}/outfits/${OUTFIT_ID}/render.png`;
+
+function expectThreeQuarterFashionPose(prompt: string): void {
+  expect(prompt).toContain(TRY_ON_POSE_INSTRUCTION);
+  expect(prompt).toContain('three-quarter');
+  expect(prompt).toMatch(/20-30 degrees/);
+  expect(prompt).toContain('head to feet');
+  expect(prompt).toContain('hips');
+  expect(prompt).toContain('waist');
+  expect(prompt).toContain('chest');
+  expect(prompt).toMatch(/silhouette/i);
+}
+
+function capturingTryOnClient(): {
+  client: TryOnClient;
+  prompt: () => string;
+} {
+  let renderedPrompt = '';
+  return {
+    client: {
+      async render(_images, prompt) {
+        renderedPrompt = prompt ?? '';
+        return PNG;
+      },
+    },
+    prompt: () => renderedPrompt,
+  };
+}
+
+function jpegStore() {
+  return {
+    async getObject() {
+      return { bytes: JPEG, contentType: 'image/jpeg' };
+    },
+    async putObject() {},
+  };
+}
 
 function geminiImageResponse(data = PNG_BASE64): string {
   return JSON.stringify({
@@ -221,6 +259,23 @@ describe('runWishTryOn', () => {
     expect(imageKey).toBe(uniqueKey);
     expect(puts).toEqual([uniqueKey]);
   });
+
+  it('sends the shared three-quarter fashion pose in the Gemini prompt (WARDROBE-304)', async () => {
+    const capture = capturingTryOnClient();
+
+    await runWishTryOn(
+      {
+        userId: USER_ID,
+        wishId: WISH_ID,
+        profileImageKeys: [PROFILE_KEY],
+        garmentImages: [{ slot: 'OUTERWEAR', objectKey: GARMENT_KEY }],
+        renderId: 'rend_wish01abcd',
+      },
+      { store: jpegStore(), client: capture.client },
+    );
+
+    expectThreeQuarterFashionPose(capture.prompt());
+  });
 });
 
 describe('runItemTryOn', () => {
@@ -258,6 +313,23 @@ describe('runItemTryOn', () => {
 
     expect(imageKey).toBe(uniqueKey);
     expect(puts).toEqual([uniqueKey]);
+  });
+
+  it('sends the shared three-quarter fashion pose in the Gemini prompt (WARDROBE-304)', async () => {
+    const capture = capturingTryOnClient();
+
+    await runItemTryOn(
+      {
+        userId: USER_ID,
+        itemId: ITEM_ID,
+        profileImageKeys: [PROFILE_KEY],
+        garmentImages: [{ slot: 'TOP', objectKey: GARMENT_KEY }],
+        renderId: 'rend_item01abcd',
+      },
+      { store: jpegStore(), client: capture.client },
+    );
+
+    expectThreeQuarterFashionPose(capture.prompt());
   });
 });
 
@@ -376,6 +448,23 @@ describe('runOutfitTryOn (Gemini output)', () => {
     expect(renderedPrompt).toContain('do not put jeans on a dress');
     expect(renderedPrompt).toContain('Do not put jeans on a dress.');
     expect(renderedPrompt).toContain('Do not overlay, paste, collage, or composite');
+    expectThreeQuarterFashionPose(renderedPrompt);
+  });
+
+  it('sends the shared three-quarter fashion pose in the Gemini prompt (WARDROBE-304)', async () => {
+    const capture = capturingTryOnClient();
+
+    await runOutfitTryOn(
+      {
+        userId: USER_ID,
+        outfitId: OUTFIT_ID,
+        profileImageKeys: [PROFILE_KEY],
+        garmentImages: [{ slot: 'TOP', objectKey: GARMENT_KEY }],
+      },
+      { store: jpegStore(), client: capture.client },
+    );
+
+    expectThreeQuarterFashionPose(capture.prompt());
   });
 
   it('includes AI profile body context in the Gemini prompt and omits empty fields', async () => {

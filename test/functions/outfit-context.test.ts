@@ -8,6 +8,7 @@ import {
   personImageLabel,
   resolveItemCategory,
   resolveItemSubcategory,
+  TRY_ON_POSE_INSTRUCTION,
   type OutfitTryOnGarment,
 } from '../../src/functions/processing/outfit-context';
 import { DynamoItem } from '../../src/shared/types';
@@ -208,6 +209,7 @@ describe('buildTryOnPrompt (WARDROBE-75)', () => {
     expect(prompt).toContain('Generate a NEW photorealistic fashion photograph');
     expect(prompt).toContain('Do not overlay, paste, collage, or composite');
     expect(prompt).toContain('cute, well-lit room in a house');
+    expect(prompt).toContain(TRY_ON_POSE_INSTRUCTION);
     expect(prompt).not.toContain('Keep the person\'s face, body shape, skin tone, hair, and pose');
     expect(personImageLabel()).toBe(
       'Person identity reference — use for face and body only, not as the output canvas',
@@ -251,7 +253,7 @@ describe('buildTryOnPrompt (WARDROBE-75)', () => {
     expect(prompt).toContain('- bra size: 34B');
     expect(prompt).toContain('- gender: FEMALE');
     expect(prompt).not.toContain('bust');
-    expect(prompt).not.toContain('hips');
+    expect(prompt).not.toContain('- hips:');
     expect(prompt).not.toContain('age:');
     expect(prompt).not.toContain('- body shape:');
     expect(prompt).not.toContain('- height category:');
@@ -299,5 +301,26 @@ describe('buildTryOnPrompt (WARDROBE-75)', () => {
 
     expect(prompt).not.toContain('Person body context');
     expect(prompt).not.toContain('- height:');
+  });
+
+  it('includes the shared three-quarter fashion pose (WARDROBE-304)', () => {
+    const prompt = buildTryOnPrompt(
+      composeOutfitTryOn([
+        garment({ slot: 'TOP', category: 'TOP', subcategory: 'SHIRT' }),
+      ]),
+    );
+
+    expect(TRY_ON_POSE_INSTRUCTION).toContain('three-quarter');
+    expect(TRY_ON_POSE_INSTRUCTION).toContain('20-30 degrees');
+    expect(TRY_ON_POSE_INSTRUCTION).toContain('head to feet');
+    expect(TRY_ON_POSE_INSTRUCTION).toContain(
+      'silhouette at the hips, waist, and chest',
+    );
+    expect(prompt).toContain(TRY_ON_POSE_INSTRUCTION);
+    expect(prompt).toContain(
+      'The person image is an identity reference only (face, skin tone, hair, body shape, apparent age).',
+    );
+    expect(prompt).toContain('Return one full-body image.');
+    expect(prompt).not.toContain('front/side');
   });
 });
