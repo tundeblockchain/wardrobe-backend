@@ -176,8 +176,17 @@ describe('mapSerpToLinks', () => {
 });
 
 describe('query builders', () => {
-  it('uses the first keyword as the SERP query', () => {
-    expect(buildShoppingQuery(['black nike tee', 'crew neck'], 'ignored')).toBe(
+  it('prefers the composed cover-photo query over the first keyword', () => {
+    expect(
+      buildShoppingQuery(
+        ['dress', 'crew neck'],
+        'burgundy latex mini dress black lace trim',
+      ),
+    ).toBe('burgundy latex mini dress black lace trim');
+  });
+
+  it('falls back to the first keyword when no composed query is supplied', () => {
+    expect(buildShoppingQuery(['black nike tee', 'crew neck'])).toBe(
       'black nike tee',
     );
   });

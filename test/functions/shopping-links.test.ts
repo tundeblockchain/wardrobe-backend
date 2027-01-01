@@ -49,6 +49,7 @@ import {
   lookupShoppingCacheKey,
   shoppingCacheRowId,
 } from '../../src/functions/shopping-links/cache';
+import { fallbackShoppingQuery } from '../../src/functions/shopping-links/keywords';
 import { dynamoEntitlement, isEntitlementGet } from '../helpers/entitlements';
 import {
   DEFAULT_OPENAI_SHOPPING_ENDPOINT,
@@ -383,6 +384,43 @@ describe('shopping-links handler (WARDROBE-96)', () => {
   });
 
   describe('GET /wardrobes/{wardrobeId}/items/{itemId}/shopping-links', () => {
+    it('passes the cover photo (not processedKey) into the keyword step (WARDROBE-308)', async () => {
+      const coverKey = `users/${OWNER_ID}/uploads/cover.jpg`;
+      const processedKey = `users/${OWNER_ID}/items/${ITEM_ID}/processed.png`;
+      mockOwnedItem(
+        dynamoClothingItem(ITEM_ID, {
+          name: 'Latex Dress',
+          category: 'DRESS',
+          originalKey: `users/${OWNER_ID}/uploads/back.jpg`,
+          processedKey,
+          imageKeys: [coverKey, `users/${OWNER_ID}/uploads/back.jpg`],
+        }),
+      );
+      const deps = happyVendors();
+      deps.keywords.extract = jest.fn(async () => [
+        'burgundy latex mini dress black lace trim',
+      ]);
+      const result = asResult(await handleShoppingLinks(event(), deps));
+
+      expect(result.statusCode).toBe(200);
+      expect(deps.getImage).toHaveBeenCalledWith(coverKey);
+      expect(deps.getImage).not.toHaveBeenCalledWith(processedKey);
+      expect(deps.keywords.extract).toHaveBeenCalledWith({
+        item: expect.objectContaining({ name: 'Latex Dress' }),
+        image: expect.objectContaining({ contentType: 'image/jpeg' }),
+      });
+      expect(deps.serp.search).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadataQuery: expect.stringMatching(/burgundy/i),
+        }),
+      );
+      const query = (deps.serp.search as jest.Mock).mock.calls[0][0]
+        .metadataQuery as string;
+      expect(query.toLowerCase()).toContain('latex');
+      expect(query.toLowerCase()).toContain('mini');
+      expect(query.toLowerCase()).toMatch(/lace|trim/);
+    });
+
     it('maps OpenAI keywords and Bright Data products onto the Flutter DTO', async () => {
       mockOwnedItem();
       const deps = happyVendors();
@@ -419,6 +457,36 @@ describe('shopping-links handler (WARDROBE-96)', () => {
         mockSend.mock.calls.some((call) => isEntitlementGet(call[0] as Command)),
       ).toBe(false);
       expect(dynamoEntitlement(OWNER_ID, 'FREE').tier).toBe('FREE');
+    });
+
+    it('does not reuse a pre-fix item cache entry (WARDROBE-308)', async () => {
+      mockOwnedItem();
+      const cached: ShoppingCacheEntry = {
+        userId: OWNER_ID,
+        itemId: ITEM_ID,
+        wardrobeId: WARDROBE_ID,
+        cacheKey: 'pre-v2-cover-attrs',
+        keywords: ['dress'],
+        links: [{ title: 'Beige midi', url: 'https://cached.example' }],
+        createdAt: '2026-09-16T00:00:00.000Z',
+        updatedAt: '2026-09-16T00:00:00.000Z',
+        ttl: Math.floor(Date.now() / 1000) + 3600,
+      };
+      const deps = happyVendors();
+      const result = asResult(
+        await handleShoppingLinks(event(), {
+          ...deps,
+          cache: memoryCache([cached]),
+        }),
+      );
+      expect(result.statusCode).toBe(200);
+      expect(bodyOf(result)).toEqual(
+        expect.objectContaining({
+          cached: false,
+          keywords: ['black nike t-shirt'],
+        }),
+      );
+      expect(deps.keywords.extract).toHaveBeenCalled();
     });
 
     it('returns cached: true on a fresh cache hit and skips vendors', async () => {
@@ -458,7 +526,62 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       expect(serp.search).not.toHaveBeenCalled();
     });
 
-    it('soft-fails to 200 with empty links when upstream is unavailable', async () => {
+    it('falls back to a title query when cover analysis fails (WARDROBE-308)', async () => {
+      mockOwnedItem();
+      const logs: Array<Record<string, unknown>> = [];
+      const consoleSpy = jest.spyOn(console, 'log').mockImplementation((line: string) => {
+        logs.push(JSON.parse(line) as Record<string, unknown>);
+      });
+      const keywords: KeywordExtractor = {
+        extract: jest.fn(async () => {
+          throw new Error('OpenAI timeout');
+        }),
+      };
+      const serp: ShoppingSerpClient = {
+        search: jest.fn(async () => [
+          {
+            title: 'Black T-Shirt similar',
+            url: 'https://shop.example/tee',
+          },
+        ]),
+      };
+
+      try {
+        const result = asResult(
+          await handleShoppingLinks(event(), {
+            keywords,
+            serp,
+            cache: memoryCache(),
+            getImage: async () => ({
+              bytes: Buffer.from('jpeg-bytes'),
+              contentType: 'image/jpeg',
+            }),
+          }),
+        );
+
+        expect(result.statusCode).toBe(200);
+        const body = bodyOf(result) as ShoppingLinksItemResult;
+        expect(body.warning).toBeUndefined();
+        expect(body.keywords.join(' ')).toContain('Black T-Shirt');
+        expect(serp.search).toHaveBeenCalledWith(
+          expect.objectContaining({
+            metadataQuery: expect.stringContaining('Black T-Shirt'),
+          }),
+        );
+        expect(JSON.stringify(logs)).not.toContain(OWNER_ID);
+        expect(
+          logs.some(
+            (entry) =>
+              entry.message ===
+              'Shopping-links cover analysis failed; falling back to title query',
+          ),
+        ).toBe(true);
+      } finally {
+        consoleSpy.mockRestore();
+      }
+    });
+
+    it('soft-fails to 200 with empty links when title fallback SERP is unavailable', async () => {
       mockOwnedItem();
       const keywords: KeywordExtractor = {
         extract: jest.fn(async () => {
@@ -468,8 +591,16 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       const result = asResult(
         await handleShoppingLinks(event(), {
           keywords,
-          serp: { search: jest.fn() },
+          serp: {
+            search: async () => {
+              throw new Error('Bright Data 401');
+            },
+          },
           cache: memoryCache(),
+          getImage: async () => ({
+            bytes: Buffer.from('jpeg-bytes'),
+            contentType: 'image/jpeg',
+          }),
         }),
       );
 
@@ -555,7 +686,7 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       }
     });
 
-    it('logs timeout step and model when OpenAI aborts', async () => {
+    it('logs timeout step and model when OpenAI aborts, then falls back to the title', async () => {
       mockOwnedItem();
       const logs: Array<Record<string, unknown>> = [];
       const consoleSpy = jest.spyOn(console, 'log').mockImplementation((line: string) => {
@@ -563,6 +694,11 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       });
       const abort = new Error('This operation was aborted');
       abort.name = 'AbortError';
+      const serp: ShoppingSerpClient = {
+        search: jest.fn(async () => [
+          { title: 'Title fallback tee', url: 'https://shop.example/tee' },
+        ]),
+      };
 
       try {
         const result = asResult(
@@ -577,6 +713,7 @@ describe('shopping-links handler (WARDROBE-96)', () => {
                 throw abort;
               },
             }),
+            serp,
             cache: memoryCache(),
             getImage: async () => ({
               bytes: Buffer.from('jpeg-bytes'),
@@ -587,11 +724,14 @@ describe('shopping-links handler (WARDROBE-96)', () => {
 
         expect(result.statusCode).toBe(200);
         const warn = logs.find(
-          (entry) => entry.message === 'Shopping-links upstream unavailable',
+          (entry) =>
+            entry.message ===
+            'Shopping-links cover analysis failed; falling back to title query',
         );
         expect(warn).toMatchObject({
           level: 'WARN',
           itemId: ITEM_ID,
+          reason: 'cover_analysis_failed',
           error: expect.stringMatching(
             /OpenAI shopping keywords timed out after \d+ms \(model=gpt-4\.1-mini\)/,
           ),
@@ -602,6 +742,12 @@ describe('shopping-links handler (WARDROBE-96)', () => {
           cause: 'This operation was aborted',
           causeName: 'AbortError',
         });
+        expect(JSON.stringify(warn)).not.toContain('sk-test');
+        expect(serp.search).toHaveBeenCalledWith(
+          expect.objectContaining({
+            metadataQuery: 'Black T-Shirt',
+          }),
+        );
       } finally {
         consoleSpy.mockRestore();
       }
@@ -624,10 +770,19 @@ describe('shopping-links handler (WARDROBE-96)', () => {
         await handleShoppingLinks(event(), {
           keywords: {
             extract: async () => {
+              throw new Error('OpenAI timeout');
+            },
+          },
+          serp: {
+            search: async () => {
               throw new Error('Bright Data 401');
             },
           },
           cache: memoryCache([stale]),
+          getImage: async () => ({
+            bytes: Buffer.from('jpeg-bytes'),
+            contentType: 'image/jpeg',
+          }),
         }),
       );
 
@@ -756,7 +911,16 @@ describe('shopping-links handler (WARDROBE-96)', () => {
               throw new Error('placeholder secret');
             },
           },
+          serp: {
+            search: async () => {
+              throw new Error('Bright Data 401');
+            },
+          },
           cache: memoryCache(),
+          getImage: async () => ({
+            bytes: Buffer.from('jpeg-bytes'),
+            contentType: 'image/jpeg',
+          }),
         }),
       );
       expect(result.statusCode).toBe(200);
@@ -952,7 +1116,132 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       expect(put?.input.Item?.entityType).toBe('SHOPPING_CACHE');
     });
 
-    it('continues with metadata only when the wish has no image', async () => {
+    it('passes the wish cover photo (imageKeys[0]) into the keyword step (WARDROBE-308)', async () => {
+      const coverKey = `users/${OWNER_ID}/wishlist/uploads/cover.jpg`;
+      const staleOriginal = `users/${OWNER_ID}/wishlist/uploads/back.jpg`;
+      mockOwnedWish(
+        dynamoWish({
+          name: 'Latex Dress',
+          category: 'DRESS',
+          originalKey: staleOriginal,
+          imageKeys: [coverKey, staleOriginal],
+        }),
+      );
+      const deps = happyVendors();
+      deps.keywords.extract = jest.fn(async () => [
+        'burgundy latex mini dress black lace trim',
+      ]);
+      const result = asResult(
+        await handleShoppingLinks(event({ path: 'wish' }), deps),
+      );
+
+      expect(result.statusCode).toBe(200);
+      expect(deps.getImage).toHaveBeenCalledWith(coverKey);
+      expect(deps.getImage).not.toHaveBeenCalledWith(staleOriginal);
+      expect(deps.keywords.extract).toHaveBeenCalledWith({
+        item: expect.objectContaining({
+          name: 'Latex Dress',
+          category: 'DRESS',
+        }),
+        image: expect.objectContaining({ contentType: 'image/jpeg' }),
+      });
+      const query = (deps.serp.search as jest.Mock).mock.calls[0][0]
+        .metadataQuery as string;
+      expect(query.toLowerCase()).toContain('burgundy');
+      expect(query.toLowerCase()).toContain('latex');
+      expect(query.toLowerCase()).toContain('mini');
+      expect(query.toLowerCase()).toMatch(/lace|trim/);
+    });
+
+    it('does not reuse a pre-fix shopping cache entry (WARDROBE-308)', async () => {
+      mockOwnedWish(
+        dynamoWish({
+          name: 'Latex Dress',
+          category: 'DRESS',
+        }),
+      );
+      const stale: ShoppingCacheEntry = {
+        userId: OWNER_ID,
+        itemId: WISH_ID,
+        wardrobeId: '',
+        cacheId: shoppingCacheRowId(wishShoppingSource()),
+        cacheKey: 'pre-v2-cover-attrs',
+        keywords: ['dress'],
+        links: [
+          {
+            title: 'Beige polka-dot belted midi',
+            url: 'https://debenhams.example/midi',
+          },
+        ],
+        createdAt: '2026-12-31T00:00:00.000Z',
+        updatedAt: '2026-12-31T00:00:00.000Z',
+        ttl: Math.floor(Date.now() / 1000) + 3600,
+      };
+      const deps = happyVendors();
+      deps.keywords.extract = jest.fn(async () => [
+        'burgundy latex mini dress black lace trim',
+      ]);
+      const result = asResult(
+        await handleShoppingLinks(event({ path: 'wish' }), {
+          ...deps,
+          cache: memoryCache([stale]),
+        }),
+      );
+
+      expect(result.statusCode).toBe(200);
+      expect(bodyOf(result)).toEqual(
+        expect.objectContaining({
+          cached: false,
+          keywords: ['burgundy latex mini dress black lace trim'],
+        }),
+      );
+      expect(deps.keywords.extract).toHaveBeenCalled();
+      expect(deps.serp.search).toHaveBeenCalled();
+    });
+
+    it('falls back to the wish title when cover analysis fails (WARDROBE-308)', async () => {
+      mockOwnedWish(dynamoWish({ name: 'Latex Dress', category: 'DRESS' }));
+      const logs: Array<Record<string, unknown>> = [];
+      const consoleSpy = jest.spyOn(console, 'log').mockImplementation((line: string) => {
+        logs.push(JSON.parse(line) as Record<string, unknown>);
+      });
+      const deps = happyVendors();
+      deps.getImage = jest.fn(async () => {
+        throw new Error('NoSuchKey');
+      });
+
+      try {
+        const result = asResult(
+          await handleShoppingLinks(event({ path: 'wish' }), deps),
+        );
+        expect(result.statusCode).toBe(200);
+        expect(deps.keywords.extract).not.toHaveBeenCalled();
+        expect(deps.serp.search).toHaveBeenCalledWith(
+          expect.objectContaining({
+            metadataQuery: 'Latex Dress',
+          }),
+        );
+        expect(fallbackShoppingQuery(dynamoWish({ name: 'Latex Dress' }))).toBe(
+          'Latex Dress',
+        );
+        const warn = logs.find(
+          (entry) =>
+            entry.message ===
+            'Shopping-links cover image unavailable; falling back to title query',
+        );
+        expect(warn).toMatchObject({
+          level: 'WARN',
+          itemId: WISH_ID,
+          reason: 'cover_image_unavailable',
+        });
+        expect(JSON.stringify(warn)).not.toContain(OWNER_ID);
+        expect(JSON.stringify(warn)).not.toContain('wishlist/uploads');
+      } finally {
+        consoleSpy.mockRestore();
+      }
+    });
+
+    it('uses the title when the wish has no image, without calling OpenAI', async () => {
       mockOwnedWish(dynamoWish({ originalKey: undefined }));
       const deps = happyVendors();
       const result = asResult(
@@ -960,13 +1249,12 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       );
       expect(result.statusCode).toBe(200);
       expect(deps.getImage).not.toHaveBeenCalled();
-      expect(deps.keywords.extract).toHaveBeenCalledWith({
-        item: expect.objectContaining({
-          name: 'Navy zip hoodie',
-          category: 'TOP',
+      expect(deps.keywords.extract).not.toHaveBeenCalled();
+      expect(deps.serp.search).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadataQuery: 'Navy zip hoodie',
         }),
-        image: undefined,
-      });
+      );
     });
 
     it('accepts linksPerItem and rejects invalid query values like the item endpoint', async () => {

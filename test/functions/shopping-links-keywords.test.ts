@@ -1,8 +1,11 @@
-import { lookupShoppingCacheKey } from '../../src/functions/shopping-links/cache';
+import { lookupShoppingCacheKey, SHOPPING_QUERY_VERSION } from '../../src/functions/shopping-links/cache';
 import {
   DEFAULT_OPENAI_SHOPPING_ENDPOINT,
   DEFAULT_OPENAI_SHOPPING_MODEL,
+  composeShoppingQuery,
   createOpenAiKeywordExtractor,
+  fallbackShoppingQuery,
+  garmentAttributesFromOpenAiResponse,
   itemMetadataForKeywords,
   keywordsFromOpenAiResponse,
   parseOpenAiShoppingSecret,
@@ -124,13 +127,46 @@ describe('item metadata + preferred image key', () => {
     expect(coverFirst).not.toBe(backFirst);
   });
 
-  it('prefers processedKey over originalKey', () => {
+  it('uses the WARDROBE-306 cover photo, not processedKey', () => {
     expect(preferredItemImageKey(clothingItem())).toBe(
-      'users/uid/items/item_1/processed.png',
+      'users/uid/uploads/photo.jpg',
     );
     expect(
-      preferredItemImageKey(clothingItem({ processedKey: undefined })),
-    ).toBe('users/uid/uploads/photo.jpg');
+      preferredItemImageKey(
+        clothingItem({
+          processedKey: 'users/uid/items/item_1/processed.png',
+          originalKey: 'users/uid/uploads/back.jpg',
+          imageKeys: [
+            'users/uid/uploads/cover.jpg',
+            'users/uid/uploads/back.jpg',
+          ],
+        }),
+      ),
+    ).toBe('users/uid/uploads/cover.jpg');
+  });
+
+  it('uses wish imageKeys[0] as the cover even when originalKey is stale', () => {
+    const wish: DynamoItem = {
+      PK: 'USER#uid',
+      SK: 'WISH#wish_1',
+      entityType: 'WISH',
+      userId: 'uid',
+      wishId: 'wish_1',
+      itemId: 'wish_1',
+      wardrobeId: '',
+      name: 'Latex Dress',
+      category: 'DRESS',
+      originalKey: 'users/uid/wishlist/uploads/back.jpg',
+      imageKeys: [
+        'users/uid/wishlist/uploads/cover.jpg',
+        'users/uid/wishlist/uploads/back.jpg',
+      ],
+      createdAt: '2026-12-31T00:00:00.000Z',
+      updatedAt: '2026-12-31T00:00:00.000Z',
+    };
+    expect(preferredItemImageKey(wish)).toBe(
+      'users/uid/wishlist/uploads/cover.jpg',
+    );
   });
 
   it('uses wish name, category, and originalKey the same way as an item', () => {
@@ -162,6 +198,9 @@ describe('item metadata + preferred image key', () => {
     expect(
       preferredItemImageKey({ ...wish, originalKey: undefined }),
     ).toBeUndefined();
+    expect(preferredItemImageKey({ ...wish, processedKey: 'users/uid/x.png' })).toBe(
+      'users/uid/wishlist/uploads/hoodie.jpg',
+    );
   });
 
   it('falls back to AI detections when user fields are missing', () => {
@@ -180,6 +219,77 @@ describe('item metadata + preferred image key', () => {
         brand: 'Nike',
       }),
     );
+  });
+});
+
+describe('composeShoppingQuery / fallbackShoppingQuery', () => {
+  const latexDress: DynamoItem = {
+    PK: 'USER#uid',
+    SK: 'WISH#wish_latex',
+    entityType: 'WISH',
+    userId: 'uid',
+    wishId: 'wish_latex',
+    itemId: 'wish_latex',
+    wardrobeId: '',
+    name: 'Latex Dress',
+    category: 'DRESS',
+    createdAt: '2026-12-31T00:00:00.000Z',
+    updatedAt: '2026-12-31T00:00:00.000Z',
+  };
+
+  it('keeps colour, material, length and trim for a burgundy latex mini', () => {
+    const query = composeShoppingQuery(
+      {
+        colour: 'burgundy',
+        material: 'latex',
+        garmentType: 'slip dress',
+        length: 'mini',
+        detail: 'black lace trim',
+      },
+      latexDress,
+    );
+    expect(query.toLowerCase()).toContain('burgundy');
+    expect(query.toLowerCase()).toContain('latex');
+    expect(query.toLowerCase()).toContain('mini');
+    expect(query.toLowerCase()).toMatch(/lace|trim/);
+    expect(query.toLowerCase()).toContain('dress');
+  });
+
+  it('does not let category replace the title when analysis is missing', () => {
+    expect(fallbackShoppingQuery(latexDress)).toBe('Latex Dress');
+    expect(composeShoppingQuery({}, latexDress).toLowerCase()).toContain(
+      'latex',
+    );
+    expect(composeShoppingQuery({}, latexDress)).not.toBe('DRESS');
+  });
+
+  it('includes the query version in the shopping cache key', () => {
+    const key = lookupShoppingCacheKey(clothingItem(), 'uid');
+    expect(SHOPPING_QUERY_VERSION).toBe('v2-cover-attrs');
+    expect(key).toMatch(/^[a-f0-9]{64}$/);
+  });
+});
+
+describe('garmentAttributesFromOpenAiResponse', () => {
+  it('reads colour, material, length and trim aliases', () => {
+    expect(
+      garmentAttributesFromOpenAiResponse(
+        openAiEnvelope({
+          color: 'oxblood',
+          material: 'latex',
+          garment_type: 'slip mini dress',
+          silhouette: 'mini',
+          trim: 'black lace hem',
+          keywords: ['oxblood latex mini dress'],
+        }),
+      ),
+    ).toEqual({
+      colour: 'oxblood',
+      material: 'latex',
+      garmentType: 'slip mini dress',
+      length: 'mini',
+      detail: 'black lace hem',
+    });
   });
 });
 
@@ -206,7 +316,10 @@ describe('createOpenAiKeywordExtractor', () => {
       image: { bytes: Buffer.from('jpeg'), contentType: 'image/jpeg' },
     });
 
-    expect(keywords).toEqual(['navy hoodie', 'zip hoodie']);
+    expect(keywords[0]?.toLowerCase()).toContain('navy');
+    expect(keywords).toEqual(
+      expect.arrayContaining(['navy hoodie', 'zip hoodie']),
+    );
     expect(httpPost).toHaveBeenCalledTimes(1);
     const [, init] = httpPost.mock.calls[0] as [
       string,
@@ -222,6 +335,57 @@ describe('createOpenAiKeywordExtractor', () => {
         expect.objectContaining({ type: 'image_url' }),
       ]),
     );
+  });
+
+  it('composes colour, material, length and trim from a cover-photo analysis', async () => {
+    const httpPost = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify(
+          openAiEnvelope({
+            colour: 'burgundy',
+            material: 'latex',
+            garmentType: 'slip dress',
+            length: 'mini',
+            detail: 'black lace trim',
+            keywords: ['dress'],
+          }),
+        ),
+    });
+    const extractor = createOpenAiKeywordExtractor({
+      fetchSecret: async () => ({
+        apiKey: 'sk-test',
+        model: 'gpt-4o-mini',
+        endpoint: DEFAULT_OPENAI_SHOPPING_ENDPOINT,
+      }),
+      httpPost,
+    });
+
+    const latexWish: DynamoItem = {
+      PK: 'USER#uid',
+      SK: 'WISH#wish_1',
+      entityType: 'WISH',
+      userId: 'uid',
+      wishId: 'wish_1',
+      itemId: 'wish_1',
+      wardrobeId: '',
+      name: 'Latex Dress',
+      category: 'DRESS',
+      originalKey: 'users/uid/wishlist/uploads/cover.jpg',
+      createdAt: '2026-12-31T00:00:00.000Z',
+      updatedAt: '2026-12-31T00:00:00.000Z',
+    };
+
+    const keywords = await extractor.extract({
+      item: latexWish,
+      image: { bytes: Buffer.from('jpeg'), contentType: 'image/jpeg' },
+    });
+    const query = keywords[0] ?? '';
+    expect(query.toLowerCase()).toContain('burgundy');
+    expect(query.toLowerCase()).toContain('latex');
+    expect(query.toLowerCase()).toContain('mini');
+    expect(query.toLowerCase()).toMatch(/lace|trim/);
   });
 
   it('uses metadata only when no image is provided', async () => {

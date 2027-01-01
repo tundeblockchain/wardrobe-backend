@@ -8,7 +8,13 @@ import {
   ShoppingLink,
 } from '../../shared/types';
 import { referencePhotoCacheKey } from '../../shared/reference-photos';
-import { itemMetadataForKeywords, preferredItemImageKey } from './keywords';
+import {
+  SHOPPING_QUERY_VERSION,
+  itemMetadataForKeywords,
+  preferredItemImageKey,
+} from './keywords';
+
+export { SHOPPING_QUERY_VERSION };
 
 export interface ShoppingCacheEntry {
   userId: string;
@@ -67,6 +73,7 @@ export function buildShoppingCacheKey(input: {
   const metadata = input.item ? itemMetadataForKeywords(input.item) : {};
   const keywords = (input.keywords ?? []).map((word) => word.trim().toLowerCase()).sort();
   const parts = [
+    SHOPPING_QUERY_VERSION,
     input.userId,
     input.itemId,
     input.imageKey ?? '',
