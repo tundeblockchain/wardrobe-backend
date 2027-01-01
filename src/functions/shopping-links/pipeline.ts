@@ -1,8 +1,9 @@
-import { getObjectBytes } from '../../shared/s3';
+import { createPresignedGetUrl, getObjectBytes } from '../../shared/s3';
 import { logger } from '../../shared/logger';
 import {
   DynamoItem,
   SHOPPING_UPSTREAM_WARNING_CODE,
+  ShoppingLink,
   ShoppingLinksItemResult,
   ShoppingLinksWarning,
 } from '../../shared/types';
@@ -26,6 +27,13 @@ import {
 } from './keywords';
 import { upstreamFailureLogFields } from './http';
 import {
+  LENS_PRESIGNED_URL_EXPIRES_IN,
+  ShoppingLensClient,
+  ShoppingLinksSource,
+  createBrightDataLensClient,
+  pickLensLinks,
+} from './lens';
+import {
   ShoppingSerpClient,
   brightDataFailureLogFields,
   buildShoppingQuery,
@@ -40,6 +48,8 @@ const UPSTREAM_WARNING: ShoppingLinksWarning = {
 export interface ShoppingLinksPipelineDeps {
   keywords?: KeywordExtractor;
   serp?: ShoppingSerpClient;
+  lens?: ShoppingLensClient;
+  presignGet?: (objectKey: string) => Promise<string>;
   cache?: ShoppingCacheStore;
   getImage?: (objectKey: string) => Promise<ItemImageBytes>;
   nowMs?: () => number;
@@ -100,6 +110,22 @@ export async function resolveItemShoppingLinks(
   }
 
   try {
+    const lensHit = await tryLensShoppingLinks(item, linksPerItem, deps);
+    if (lensHit) {
+      return cacheAndReturn(
+        userId,
+        item,
+        {
+          keywords: [],
+          query: lensHit.source,
+          links: lensHit.links,
+          source: lensHit.source,
+        },
+        cache,
+        nowMs,
+      );
+    }
+
     const keywordsClient = deps.keywords ?? createOpenAiKeywordExtractor();
     const cover = await loadCoverImage(item, deps.getImage);
     const { keywords, query } = await keywordsAndQueryFromCover(
@@ -114,26 +140,13 @@ export async function resolveItemShoppingLinks(
       maxLinks: linksPerItem,
     });
 
-    const storeKey = lookupShoppingCacheKey(item, userId);
-    await cache.write(
-      newShoppingCacheEntry({
-        userId,
-        item,
-        cacheKey: storeKey,
-        keywords,
-        query,
-        links,
-        nowMs,
-      }),
+    return cacheAndReturn(
+      userId,
+      item,
+      { keywords, query, links, source: 'keyword' },
+      cache,
+      nowMs,
     );
-
-    return {
-      itemId: String(item.itemId),
-      wardrobeId: String(item.wardrobeId),
-      keywords,
-      cached: false,
-      links,
-    };
   } catch (error) {
     logger.warn('Shopping-links upstream unavailable', {
       itemId: item.itemId,
@@ -154,6 +167,83 @@ export function isUpstreamFailure(result: ShoppingLinksItemResult): boolean {
     result.warning?.code === SHOPPING_UPSTREAM_WARNING_CODE &&
     !result.cached
   );
+}
+
+async function tryLensShoppingLinks(
+  item: DynamoItem,
+  maxLinks: number,
+  deps: ShoppingLinksPipelineDeps,
+): Promise<{ links: ShoppingLink[]; source: ShoppingLinksSource } | undefined> {
+  const coverKey = preferredItemImageKey(item);
+  if (!coverKey) {
+    return undefined;
+  }
+
+  try {
+    const presign = deps.presignGet ?? defaultPresignGet;
+    const imageUrl = await presign(coverKey);
+    const lens = deps.lens ?? createBrightDataLensClient();
+    const result = await lens.searchByImage({ imageUrl, maxLinks });
+    const picked = pickLensLinks(result, maxLinks);
+    if (picked) {
+      logger.info('Shopping-links served from Lens', {
+        itemId: item.itemId,
+        source: picked.source,
+        linkCount: picked.links.length,
+      });
+    }
+    return picked;
+  } catch (error) {
+    logger.warn('Shopping-links Lens unavailable; falling back to keyword search', {
+      itemId: item.itemId,
+      error: error instanceof Error ? error.message : 'unknown',
+      ...upstreamFailureLogFields(error),
+      ...brightDataFailureLogFields(error),
+    });
+    return undefined;
+  }
+}
+
+async function cacheAndReturn(
+  userId: string,
+  item: DynamoItem,
+  resolved: {
+    keywords: string[];
+    query: string;
+    links: ShoppingLink[];
+    source: ShoppingLinksSource;
+  },
+  cache: ShoppingCacheStore,
+  nowMs: number,
+): Promise<ShoppingLinksItemResult> {
+  await cache.write(
+    newShoppingCacheEntry({
+      userId,
+      item,
+      cacheKey: lookupShoppingCacheKey(item, userId),
+      keywords: resolved.keywords,
+      query: resolved.query,
+      links: resolved.links,
+      nowMs,
+      source: resolved.source,
+    }),
+  );
+
+  return {
+    itemId: String(item.itemId),
+    wardrobeId: String(item.wardrobeId),
+    keywords: resolved.keywords,
+    cached: false,
+    links: resolved.links,
+  };
+}
+
+async function defaultPresignGet(objectKey: string): Promise<string> {
+  const { imageUrl } = await createPresignedGetUrl({
+    objectKey,
+    expiresIn: LENS_PRESIGNED_URL_EXPIRES_IN,
+  });
+  return imageUrl;
 }
 
 interface CoverImageLoad {

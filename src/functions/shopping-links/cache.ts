@@ -13,6 +13,7 @@ import {
   itemMetadataForKeywords,
   preferredItemImageKey,
 } from './keywords';
+import { ShoppingLinksSource } from './lens';
 
 export { SHOPPING_QUERY_VERSION };
 
@@ -29,6 +30,8 @@ export interface ShoppingCacheEntry {
   imageKey?: string;
   keywords: string[];
   query?: string;
+  /** Which search path wrote this row (`lens-products`, `lens-visual-matches`, `keyword`). */
+  source?: ShoppingLinksSource;
   links: ShoppingLink[];
   createdAt: string;
   updatedAt: string;
@@ -151,6 +154,9 @@ export function shoppingCacheFromItem(
   if (typeof item.query === 'string' && item.query.trim()) {
     entry.query = item.query;
   }
+  if (isShoppingLinksSource(item.source)) {
+    entry.source = item.source;
+  }
   return entry;
 }
 
@@ -176,6 +182,7 @@ export function createDynamoShoppingCacheStore(): ShoppingCacheStore {
           imageKey: entry.imageKey,
           keywords: entry.keywords,
           query: entry.query,
+          source: entry.source,
           links: entry.links,
           createdAt: entry.createdAt,
           updatedAt: entry.updatedAt,
@@ -199,6 +206,7 @@ export function newShoppingCacheEntry(input: {
   query: string;
   links: ShoppingLink[];
   nowMs: number;
+  source?: ShoppingLinksSource;
 }): ShoppingCacheEntry {
   const timestamp = nowIso();
   const imageKey = preferredItemImageKey(input.item);
@@ -218,7 +226,18 @@ export function newShoppingCacheEntry(input: {
   if (imageKey) {
     entry.imageKey = imageKey;
   }
+  if (input.source) {
+    entry.source = input.source;
+  }
   return entry;
+}
+
+function isShoppingLinksSource(value: unknown): value is ShoppingLinksSource {
+  return (
+    value === 'lens-products' ||
+    value === 'lens-visual-matches' ||
+    value === 'keyword'
+  );
 }
 
 function isStoredShoppingLink(value: unknown): value is ShoppingLink {

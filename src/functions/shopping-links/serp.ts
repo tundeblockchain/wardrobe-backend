@@ -517,7 +517,7 @@ function googleShoppingFallbackUrl(title: string, fallbackQuery: string): string
   return url.toString();
 }
 
-async function loadBrightDataSecret(): Promise<BrightDataSecret> {
+export async function loadBrightDataSecret(): Promise<BrightDataSecret> {
   const secretId = process.env.BRIGHT_DATA_SECRET_ARN;
   if (!secretId) {
     throw new Error('BRIGHT_DATA_SECRET_ARN is not configured');

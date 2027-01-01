@@ -2,6 +2,7 @@ import { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-l
 import { DynamoItem, HomeShoppingLinksResponse, ShoppingLinksItemResult } from '../../src/shared/types';
 import { ShoppingCacheEntry, ShoppingCacheStore } from '../../src/functions/shopping-links/cache';
 import { KeywordExtractor } from '../../src/functions/shopping-links/keywords';
+import { ShoppingLensClient } from '../../src/functions/shopping-links/lens';
 import { ShoppingSerpClient } from '../../src/functions/shopping-links/serp';
 
 const mockSend = jest.fn();
@@ -308,6 +309,12 @@ function mockOwnedItem(item: DynamoItem = dynamoClothingItem()) {
   });
 }
 
+function emptyLens(): ShoppingLensClient {
+  return {
+    searchByImage: jest.fn(async () => ({ products: [], visualMatches: [] })),
+  };
+}
+
 function happyVendors() {
   const keywords: KeywordExtractor = {
     extract: jest.fn(async () => ['black nike t-shirt']),
@@ -324,12 +331,14 @@ function happyVendors() {
       },
     ]),
   };
+  const lens = emptyLens();
+  const presignGet = jest.fn(async () => 'https://signed.example/cover.jpg');
   const cache = memoryCache();
   const getImage = jest.fn(async () => ({
     bytes: Buffer.from('jpeg-bytes'),
     contentType: 'image/jpeg',
   }));
-  return { keywords, serp, cache, getImage };
+  return { keywords, serp, lens, presignGet, cache, getImage };
 }
 
 function memoryCache(seed: ShoppingCacheEntry[] = []): ShoppingCacheStore {
@@ -588,6 +597,8 @@ describe('shopping-links handler (WARDROBE-96)', () => {
           await handleShoppingLinks(event(), {
             keywords,
             serp,
+            lens: emptyLens(),
+            presignGet: async () => 'https://signed.example/cover.jpg',
             cache: memoryCache(),
             getImage: async () => ({
               bytes: Buffer.from('jpeg-bytes'),
@@ -633,6 +644,8 @@ describe('shopping-links handler (WARDROBE-96)', () => {
               throw new Error('Bright Data 401');
             },
           },
+          lens: emptyLens(),
+          presignGet: async () => 'https://signed.example/cover.jpg',
           cache: memoryCache(),
           getImage: async () => ({
             bytes: Buffer.from('jpeg-bytes'),
@@ -684,6 +697,8 @@ describe('shopping-links handler (WARDROBE-96)', () => {
           await handleShoppingLinks(event(), {
             keywords: { extract: async () => ['black tee'] },
             serp,
+            lens: emptyLens(),
+            presignGet: async () => 'https://signed.example/cover.jpg',
             cache: memoryCache(),
             getImage: async () => ({
               bytes: Buffer.from('jpeg-bytes'),
@@ -751,6 +766,8 @@ describe('shopping-links handler (WARDROBE-96)', () => {
               },
             }),
             serp,
+            lens: emptyLens(),
+            presignGet: async () => 'https://signed.example/cover.jpg',
             cache: memoryCache(),
             getImage: async () => ({
               bytes: Buffer.from('jpeg-bytes'),
@@ -815,6 +832,8 @@ describe('shopping-links handler (WARDROBE-96)', () => {
               throw new Error('Bright Data 401');
             },
           },
+          lens: emptyLens(),
+          presignGet: async () => 'https://signed.example/cover.jpg',
           cache: memoryCache([stale]),
           getImage: async () => ({
             bytes: Buffer.from('jpeg-bytes'),
@@ -953,6 +972,8 @@ describe('shopping-links handler (WARDROBE-96)', () => {
               throw new Error('Bright Data 401');
             },
           },
+          lens: emptyLens(),
+          presignGet: async () => 'https://signed.example/cover.jpg',
           cache: memoryCache(),
           getImage: async () => ({
             bytes: Buffer.from('jpeg-bytes'),

@@ -377,7 +377,7 @@ describe('composeShoppingQuery / fallbackShoppingQuery', () => {
       clothingItem({ notes: 'burgundy latex mini' }),
       'uid',
     );
-    expect(SHOPPING_QUERY_VERSION).toBe('v3-metadata-attrs');
+    expect(SHOPPING_QUERY_VERSION).toBe('v4-lens');
     expect(withoutNotes).toMatch(/^[a-f0-9]{64}$/);
     expect(withNotes).not.toBe(withoutNotes);
   });
