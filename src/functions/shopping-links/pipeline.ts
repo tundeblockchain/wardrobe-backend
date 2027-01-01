@@ -1,12 +1,14 @@
-import { getObjectBytes } from '../../shared/s3';
+import { createPresignedGetUrl, getObjectBytes } from '../../shared/s3';
 import { logger } from '../../shared/logger';
 import {
   DynamoItem,
   SHOPPING_UPSTREAM_WARNING_CODE,
+  ShoppingLink,
   ShoppingLinksItemResult,
   ShoppingLinksWarning,
 } from '../../shared/types';
 import {
+  ShoppingCacheEntry,
   ShoppingCacheStore,
   createDynamoShoppingCacheStore,
   isFreshShoppingCache,
@@ -15,6 +17,12 @@ import {
   shoppingCacheRowId,
 } from './cache';
 import {
+  ShoppingLinksBudget,
+  createShoppingLinksBudget,
+} from './deadline';
+import { upstreamFailureLogFields } from './http';
+import {
+  DEFAULT_OPENAI_SHOPPING_TIMEOUT_MS,
   ItemImageBytes,
   KeywordExtractor,
   MAX_SHOPPING_IMAGE_BYTES,
@@ -24,8 +32,16 @@ import {
   mergeQueryIntoKeywords,
   preferredItemImageKey,
 } from './keywords';
-import { upstreamFailureLogFields } from './http';
 import {
+  DEFAULT_BRIGHT_DATA_LENS_TIMEOUT_MS,
+  LENS_PRESIGNED_URL_EXPIRES_IN,
+  ShoppingLensClient,
+  ShoppingLinksSource,
+  createBrightDataLensClient,
+  pickLensLinks,
+} from './lens';
+import {
+  DEFAULT_BRIGHT_DATA_TIMEOUT_MS,
   ShoppingSerpClient,
   brightDataFailureLogFields,
   buildShoppingQuery,
@@ -40,9 +56,13 @@ const UPSTREAM_WARNING: ShoppingLinksWarning = {
 export interface ShoppingLinksPipelineDeps {
   keywords?: KeywordExtractor;
   serp?: ShoppingSerpClient;
+  lens?: ShoppingLensClient;
+  presignGet?: (objectKey: string) => Promise<string>;
   cache?: ShoppingCacheStore;
   getImage?: (objectKey: string) => Promise<ItemImageBytes>;
   nowMs?: () => number;
+  remainingTimeInMillis?: () => number;
+  budget?: ShoppingLinksBudget;
 }
 
 export function resultFromCache(
@@ -91,7 +111,14 @@ export async function resolveItemShoppingLinks(
   deps: ShoppingLinksPipelineDeps = {},
 ): Promise<ShoppingLinksItemResult> {
   const cache = deps.cache ?? createDynamoShoppingCacheStore();
-  const nowMs = (deps.nowMs ?? Date.now)();
+  const clock = deps.nowMs ?? Date.now;
+  const nowMs = clock();
+  const budget =
+    deps.budget ??
+    createShoppingLinksBudget({
+      nowMs: clock,
+      remainingTimeInMillis: deps.remainingTimeInMillis,
+    });
   const lookupKey = lookupShoppingCacheKey(item, userId);
   const stored = await cache.read(userId, shoppingCacheRowId(item));
 
@@ -100,40 +127,57 @@ export async function resolveItemShoppingLinks(
   }
 
   try {
+    const lensHit = await tryLensShoppingLinks(item, linksPerItem, deps, budget);
+    if (lensHit) {
+      return cacheAndReturn(
+        userId,
+        item,
+        {
+          keywords: [],
+          query: lensHit.source,
+          links: lensHit.links,
+          source: lensHit.source,
+        },
+        cache,
+        nowMs,
+      );
+    }
+
     const keywordsClient = deps.keywords ?? createOpenAiKeywordExtractor();
-    const cover = await loadCoverImage(item, deps.getImage);
+    const openaiTimeout = budget.timeoutFor(DEFAULT_OPENAI_SHOPPING_TIMEOUT_MS);
+    const cover =
+      openaiTimeout === undefined
+        ? { failed: false }
+        : await loadCoverImage(item, deps.getImage);
     const { keywords, query } = await keywordsAndQueryFromCover(
       item,
       cover,
       keywordsClient,
+      openaiTimeout,
     );
+    const serpTimeout = budget.timeoutFor(DEFAULT_BRIGHT_DATA_TIMEOUT_MS);
+    if (serpTimeout === undefined) {
+      logger.warn('Shopping-links keyword SERP skipped; request budget exhausted', {
+        itemId: item.itemId,
+        remainingMs: budget.remainingMs(),
+      });
+      return warningResult(item, stored);
+    }
     const serp = deps.serp ?? createBrightDataSerpClient();
     const links = await serp.search({
       keywords,
       metadataQuery: query,
       maxLinks: linksPerItem,
+      timeoutMs: serpTimeout,
     });
 
-    const storeKey = lookupShoppingCacheKey(item, userId);
-    await cache.write(
-      newShoppingCacheEntry({
-        userId,
-        item,
-        cacheKey: storeKey,
-        keywords,
-        query,
-        links,
-        nowMs,
-      }),
+    return cacheAndReturn(
+      userId,
+      item,
+      { keywords, query, links, source: 'keyword' },
+      cache,
+      nowMs,
     );
-
-    return {
-      itemId: String(item.itemId),
-      wardrobeId: String(item.wardrobeId),
-      keywords,
-      cached: false,
-      links,
-    };
   } catch (error) {
     logger.warn('Shopping-links upstream unavailable', {
       itemId: item.itemId,
@@ -141,10 +185,7 @@ export async function resolveItemShoppingLinks(
       ...upstreamFailureLogFields(error),
       ...brightDataFailureLogFields(error),
     });
-    if (stored) {
-      return resultFromCache(stored, { warning: UPSTREAM_WARNING });
-    }
-    return emptyShoppingResult(item, { warning: UPSTREAM_WARNING });
+    return warningResult(item, stored);
   }
 }
 
@@ -156,6 +197,103 @@ export function isUpstreamFailure(result: ShoppingLinksItemResult): boolean {
   );
 }
 
+function warningResult(
+  item: DynamoItem,
+  stored: ShoppingCacheEntry | undefined,
+): ShoppingLinksItemResult {
+  if (stored) {
+    return resultFromCache(stored, { warning: UPSTREAM_WARNING });
+  }
+  return emptyShoppingResult(item, { warning: UPSTREAM_WARNING });
+}
+
+async function tryLensShoppingLinks(
+  item: DynamoItem,
+  maxLinks: number,
+  deps: ShoppingLinksPipelineDeps,
+  budget: ShoppingLinksBudget,
+): Promise<{ links: ShoppingLink[]; source: ShoppingLinksSource } | undefined> {
+  const coverKey = preferredItemImageKey(item);
+  if (!coverKey) {
+    return undefined;
+  }
+
+  const timeoutMs = budget.timeoutFor(DEFAULT_BRIGHT_DATA_LENS_TIMEOUT_MS);
+  if (timeoutMs === undefined) {
+    logger.warn('Shopping-links Lens skipped; request budget exhausted', {
+      itemId: item.itemId,
+      remainingMs: budget.remainingMs(),
+    });
+    return undefined;
+  }
+
+  try {
+    const presign = deps.presignGet ?? defaultPresignGet;
+    const imageUrl = await presign(coverKey);
+    const lens = deps.lens ?? createBrightDataLensClient();
+    const result = await lens.searchByImage({ imageUrl, maxLinks, timeoutMs });
+    const picked = pickLensLinks(result, maxLinks);
+    if (picked) {
+      logger.info('Shopping-links served from Lens', {
+        itemId: item.itemId,
+        source: picked.source,
+        linkCount: picked.links.length,
+      });
+    }
+    return picked;
+  } catch (error) {
+    logger.warn('Shopping-links Lens unavailable; falling back to keyword search', {
+      itemId: item.itemId,
+      error: error instanceof Error ? error.message : 'unknown',
+      ...upstreamFailureLogFields(error),
+      ...brightDataFailureLogFields(error),
+    });
+    return undefined;
+  }
+}
+
+async function cacheAndReturn(
+  userId: string,
+  item: DynamoItem,
+  resolved: {
+    keywords: string[];
+    query: string;
+    links: ShoppingLink[];
+    source: ShoppingLinksSource;
+  },
+  cache: ShoppingCacheStore,
+  nowMs: number,
+): Promise<ShoppingLinksItemResult> {
+  await cache.write(
+    newShoppingCacheEntry({
+      userId,
+      item,
+      cacheKey: lookupShoppingCacheKey(item, userId),
+      keywords: resolved.keywords,
+      query: resolved.query,
+      links: resolved.links,
+      nowMs,
+      source: resolved.source,
+    }),
+  );
+
+  return {
+    itemId: String(item.itemId),
+    wardrobeId: String(item.wardrobeId),
+    keywords: resolved.keywords,
+    cached: false,
+    links: resolved.links,
+  };
+}
+
+async function defaultPresignGet(objectKey: string): Promise<string> {
+  const { imageUrl } = await createPresignedGetUrl({
+    objectKey,
+    expiresIn: LENS_PRESIGNED_URL_EXPIRES_IN,
+  });
+  return imageUrl;
+}
+
 interface CoverImageLoad {
   image?: ItemImageBytes;
   failed: boolean;
@@ -165,16 +303,21 @@ async function keywordsAndQueryFromCover(
   item: DynamoItem,
   cover: CoverImageLoad,
   keywordsClient: KeywordExtractor,
+  timeoutMs?: number,
 ): Promise<{ keywords: string[]; query: string }> {
   const titleQuery =
     composeShoppingQuery({}, item) || fallbackShoppingQuery(item);
 
-  if (!cover.image) {
+  if (timeoutMs === undefined || !cover.image) {
     return titleFallback(titleQuery);
   }
 
   try {
-    const keywords = await keywordsClient.extract({ item, image: cover.image });
+    const keywords = await keywordsClient.extract({
+      item,
+      image: cover.image,
+      timeoutMs,
+    });
     const query = buildShoppingQuery(
       keywords,
       composeShoppingQuery({}, item, keywords.slice(0, 1)) || titleQuery,

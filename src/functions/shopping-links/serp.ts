@@ -36,6 +36,7 @@ export interface ShoppingSerpClient {
     keywords: string[];
     metadataQuery?: string;
     maxLinks: number;
+    timeoutMs?: number;
   }): Promise<ShoppingLink[]>;
 }
 
@@ -98,12 +99,13 @@ export function createBrightDataSerpClient(
   options: BrightDataSerpOptions = {},
 ): ShoppingSerpClient {
   const fetchSecret = options.fetchSecret ?? loadBrightDataSecret;
-  const timeoutMs = readBrightDataTimeoutMs();
-  const httpPost =
-    options.httpPost ?? timedFetch(timeoutMs, fetch, 'Bright Data SERP');
+  const defaultTimeoutMs = readBrightDataTimeoutMs();
 
   return {
     async search(input): Promise<ShoppingLink[]> {
+      const timeoutMs = input.timeoutMs ?? defaultTimeoutMs;
+      const httpPost =
+        options.httpPost ?? timedFetch(timeoutMs, fetch, 'Bright Data SERP');
       const secret = await fetchSecret();
       const query = buildShoppingQuery(input.keywords, input.metadataQuery);
       if (!query) {
@@ -517,7 +519,7 @@ function googleShoppingFallbackUrl(title: string, fallbackQuery: string): string
   return url.toString();
 }
 
-async function loadBrightDataSecret(): Promise<BrightDataSecret> {
+export async function loadBrightDataSecret(): Promise<BrightDataSecret> {
   const secretId = process.env.BRIGHT_DATA_SECRET_ARN;
   if (!secretId) {
     throw new Error('BRIGHT_DATA_SECRET_ARN is not configured');

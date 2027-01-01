@@ -52,11 +52,29 @@ export function truncateUpstreamBody(
 }
 
 export function redactSecretMaterial(value: string): string {
+  return redactPresignedUrls(
+    value
+      .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+      .replace(
+        /("?(?:apiToken|api_token|token|apiKey|api_key|Authorization)"?\s*[:=]\s*")[^"]*/gi,
+        '$1[redacted]',
+      ),
+  );
+}
+
+/**
+ * Strip short-lived S3 GET URLs (they carry a signature) from logs and
+ * upstream snippets. Matches both raw and URL-encoded forms.
+ */
+export function redactPresignedUrls(value: string): string {
   return value
-    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
     .replace(
-      /("?(?:apiToken|api_token|token|apiKey|api_key|Authorization)"?\s*[:=]\s*")[^"]*/gi,
-      '$1[redacted]',
+      /https?:\/\/[^\s"'\\<>]+[?&]X-Amz-[A-Za-z-]+=[^\s"'\\<>]*/gi,
+      '[presigned-url]',
+    )
+    .replace(
+      /https%3A%2F%2F[^\s"'\\<>]*X-Amz-[^\s"'\\<>]*/gi,
+      '[presigned-url]',
     );
 }
 

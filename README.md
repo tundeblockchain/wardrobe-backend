@@ -2146,12 +2146,13 @@ Never 5xx for upstream blips. Missing wardrobe/item/wish stays 404 (not a soft-f
 
 #### Pipeline (server-side only)
 
-1. Load item or wish metadata (name, category, subcategory, colours, brand, AI detections when present) and the image from S3 (**processed key preferred**, else original). A wish typically has only `originalKey`.
-2. Call **OpenAI** vision/chat (`gpt-4.1-mini` default) on the image + metadata → search keywords.
-3. Call **Bright Data SERP API** (`POST https://api.brightdata.com/request`, `format: "json"`) with Google Shopping (`tbm=shop`, `brd_json=json`). Do not send `udm=28` — Bright Data’s shopping parser keys off `tbm=shop`, and `format: "raw"` returns HTML (WARDROBE-98).
-4. Map SERP products onto the Link DTO.
+1. Cover photo is `imageKeys[0]` (WARDROBE-306), else legacy `originalKey`. Never the processed cut-out. No cover key skips Lens with no error.
+2. **Google Lens** (WARDROBE-309) via the existing Bright Data SERP zone/key: short-lived presigned S3 GET (a few minutes), URL-encoded in `https://lens.google.com/uploadbyurl?url=…&brd_json=1&brd_lens=products` with UK localisation (`gl=uk`, `hl=en`). Map `products` onto the Link DTO. If fewer than 3 usable products, use `visual_matches`. OpenAI is not called when Lens returns usable links. Timeout is 12s total; a timeout or error falls through.
+3. **Keyword fallback** (WARDROBE-308): OpenAI vision/chat on the cover + metadata, then Bright Data Google Shopping (`tbm=shop`, `brd_json=json`). Do not send `udm=28`. `format` must be `"json"`.
+4. A **26s request-wide deadline** caps each step at `min(its own timeout, time remaining − a small safety margin)`, derived from Lambda remaining time when available. If the budget runs out before a step can usefully run, skip it and return the soft upstream warning — never a 5xx. `ShoppingLinksFn` stays at 29s, above that deadline.
+5. Cache fingerprint includes the cover key and `SHOPPING_QUERY_VERSION` (`v4-lens`) so pre-Lens keyword rows are not reused.
 
-Flutter never talks to OpenAI or Bright Data.
+Flutter never talks to OpenAI or Bright Data. The presigned cover URL is never logged (it carries a signature).
 
 #### Secrets (NEW paths)
 
@@ -2858,7 +2859,7 @@ src/functions/
   wishlist/            CRUD + acquire (WARDROBE-244) + POST/GET render (WARDROBE-253)
   shares/              item/outfit share tokens + public preview (WARDROBE-126)
   recommendations/     owner-only derived outfits; OpenAI (default) + rule-based fallback
-  shopping-links/      owner-only related shopping (WARDROBE-96 / WARDROBE-302); OpenAI keywords + Bright Data SERP
+  shopping-links/      owner-only related shopping (WARDROBE-96 / WARDROBE-302 / WARDROBE-309); Google Lens then OpenAI keywords + Bright Data SERP
   uploads/
   ai-profiles/         CRUD + PERSONAL refs (43/44); generic catalog seed (45); body context (80); label/notes (158)
   processing/          Gemini helpers, bg-remove, classify, colour-detect, try-on, pipeline

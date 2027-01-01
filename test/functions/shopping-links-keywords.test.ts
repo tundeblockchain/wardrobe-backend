@@ -377,7 +377,7 @@ describe('composeShoppingQuery / fallbackShoppingQuery', () => {
       clothingItem({ notes: 'burgundy latex mini' }),
       'uid',
     );
-    expect(SHOPPING_QUERY_VERSION).toBe('v3-metadata-attrs');
+    expect(SHOPPING_QUERY_VERSION).toBe('v4-lens');
     expect(withoutNotes).toMatch(/^[a-f0-9]{64}$/);
     expect(withNotes).not.toBe(withoutNotes);
   });
@@ -623,6 +623,27 @@ describe('createOpenAiKeywordExtractor', () => {
       ),
       timeoutMs: expect.any(Number),
       model: DEFAULT_OPENAI_SHOPPING_MODEL,
+    });
+  });
+
+  it('honours a per-call timeoutMs on abort', async () => {
+    const abort = new Error('This operation was aborted');
+    abort.name = 'AbortError';
+    const httpPost = jest.fn().mockRejectedValue(abort);
+    const extractor = createOpenAiKeywordExtractor({
+      fetchSecret: async () => ({
+        apiKey: 'sk-test',
+        model: DEFAULT_OPENAI_SHOPPING_MODEL,
+        endpoint: DEFAULT_OPENAI_SHOPPING_ENDPOINT,
+      }),
+      httpPost,
+    });
+
+    await expect(
+      extractor.extract({ item: clothingItem(), timeoutMs: 3_500 }),
+    ).rejects.toMatchObject({
+      name: 'UpstreamTimeoutError',
+      timeoutMs: 3_500,
     });
   });
 });
