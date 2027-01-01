@@ -180,9 +180,9 @@ describe('query builders', () => {
     expect(
       buildShoppingQuery(
         ['dress', 'crew neck'],
-        'burgundy latex mini dress black lace trim',
+        'burgundy latex slip mini dress black lace hem',
       ),
-    ).toBe('burgundy latex mini dress black lace trim');
+    ).toBe('burgundy latex slip mini dress black lace hem');
   });
 
   it('falls back to the first keyword when no composed query is supplied', () => {

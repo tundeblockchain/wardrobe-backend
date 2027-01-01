@@ -237,21 +237,23 @@ describe('composeShoppingQuery / fallbackShoppingQuery', () => {
     updatedAt: '2026-12-31T00:00:00.000Z',
   };
 
-  it('keeps colour, material, length and trim for a burgundy latex mini', () => {
+  it('keeps colour, material, length and lace hem for a burgundy latex slip mini', () => {
     const query = composeShoppingQuery(
       {
         colour: 'burgundy',
         material: 'latex',
         garmentType: 'slip dress',
         length: 'mini',
-        detail: 'black lace trim',
+        detail: 'black lace hem',
       },
       latexDress,
     );
     expect(query.toLowerCase()).toContain('burgundy');
     expect(query.toLowerCase()).toContain('latex');
     expect(query.toLowerCase()).toContain('mini');
-    expect(query.toLowerCase()).toMatch(/lace|trim/);
+    expect(query.toLowerCase()).toContain('slip');
+    expect(query.toLowerCase()).toContain('lace');
+    expect(query.toLowerCase()).toContain('hem');
     expect(query.toLowerCase()).toContain('dress');
   });
 
@@ -348,7 +350,7 @@ describe('createOpenAiKeywordExtractor', () => {
             material: 'latex',
             garmentType: 'slip dress',
             length: 'mini',
-            detail: 'black lace trim',
+            detail: 'black lace hem',
             keywords: ['dress'],
           }),
         ),
@@ -385,7 +387,9 @@ describe('createOpenAiKeywordExtractor', () => {
     expect(query.toLowerCase()).toContain('burgundy');
     expect(query.toLowerCase()).toContain('latex');
     expect(query.toLowerCase()).toContain('mini');
-    expect(query.toLowerCase()).toMatch(/lace|trim/);
+    expect(query.toLowerCase()).toContain('slip');
+    expect(query.toLowerCase()).toContain('lace');
+    expect(query.toLowerCase()).toContain('hem');
   });
 
   it('uses metadata only when no image is provided', async () => {

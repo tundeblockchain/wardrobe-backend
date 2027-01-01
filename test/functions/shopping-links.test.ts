@@ -67,6 +67,19 @@ const WARDROBE_ID = 'wd_abc123xyz0';
 const ITEM_ID = 'item_xyz123abcd';
 const WISH_ID = 'wish_abc123xyz0';
 
+/** WARDROBE-308 fixture: cover photo of a burgundy latex slip mini with a black lace hem. */
+const LATEX_DRESS_NAME = 'Latex Dress';
+const LATEX_DRESS_QUERY = 'burgundy latex slip mini dress black lace hem';
+
+function expectLatexDressQuery(query: string): void {
+  const lower = query.toLowerCase();
+  expect(lower).toContain('burgundy');
+  expect(lower).toContain('latex');
+  expect(lower).toContain('mini');
+  expect(lower).toMatch(/lace/);
+  expect(lower).toMatch(/hem|trim/);
+}
+
 interface Command {
   _op: 'Put' | 'Get' | 'Query' | 'Update' | 'Delete';
   input: {
@@ -389,7 +402,7 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       const processedKey = `users/${OWNER_ID}/items/${ITEM_ID}/processed.png`;
       mockOwnedItem(
         dynamoClothingItem(ITEM_ID, {
-          name: 'Latex Dress',
+          name: LATEX_DRESS_NAME,
           category: 'DRESS',
           originalKey: `users/${OWNER_ID}/uploads/back.jpg`,
           processedKey,
@@ -397,28 +410,19 @@ describe('shopping-links handler (WARDROBE-96)', () => {
         }),
       );
       const deps = happyVendors();
-      deps.keywords.extract = jest.fn(async () => [
-        'burgundy latex mini dress black lace trim',
-      ]);
+      deps.keywords.extract = jest.fn(async () => [LATEX_DRESS_QUERY]);
       const result = asResult(await handleShoppingLinks(event(), deps));
 
       expect(result.statusCode).toBe(200);
       expect(deps.getImage).toHaveBeenCalledWith(coverKey);
       expect(deps.getImage).not.toHaveBeenCalledWith(processedKey);
       expect(deps.keywords.extract).toHaveBeenCalledWith({
-        item: expect.objectContaining({ name: 'Latex Dress' }),
+        item: expect.objectContaining({ name: LATEX_DRESS_NAME }),
         image: expect.objectContaining({ contentType: 'image/jpeg' }),
       });
-      expect(deps.serp.search).toHaveBeenCalledWith(
-        expect.objectContaining({
-          metadataQuery: expect.stringMatching(/burgundy/i),
-        }),
-      );
       const query = (deps.serp.search as jest.Mock).mock.calls[0][0]
         .metadataQuery as string;
-      expect(query.toLowerCase()).toContain('latex');
-      expect(query.toLowerCase()).toContain('mini');
-      expect(query.toLowerCase()).toMatch(/lace|trim/);
+      expectLatexDressQuery(query);
     });
 
     it('maps OpenAI keywords and Bright Data products onto the Flutter DTO', async () => {
@@ -1121,16 +1125,14 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       const staleOriginal = `users/${OWNER_ID}/wishlist/uploads/back.jpg`;
       mockOwnedWish(
         dynamoWish({
-          name: 'Latex Dress',
+          name: LATEX_DRESS_NAME,
           category: 'DRESS',
           originalKey: staleOriginal,
           imageKeys: [coverKey, staleOriginal],
         }),
       );
       const deps = happyVendors();
-      deps.keywords.extract = jest.fn(async () => [
-        'burgundy latex mini dress black lace trim',
-      ]);
+      deps.keywords.extract = jest.fn(async () => [LATEX_DRESS_QUERY]);
       const result = asResult(
         await handleShoppingLinks(event({ path: 'wish' }), deps),
       );
@@ -1140,23 +1142,20 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       expect(deps.getImage).not.toHaveBeenCalledWith(staleOriginal);
       expect(deps.keywords.extract).toHaveBeenCalledWith({
         item: expect.objectContaining({
-          name: 'Latex Dress',
+          name: LATEX_DRESS_NAME,
           category: 'DRESS',
         }),
         image: expect.objectContaining({ contentType: 'image/jpeg' }),
       });
       const query = (deps.serp.search as jest.Mock).mock.calls[0][0]
         .metadataQuery as string;
-      expect(query.toLowerCase()).toContain('burgundy');
-      expect(query.toLowerCase()).toContain('latex');
-      expect(query.toLowerCase()).toContain('mini');
-      expect(query.toLowerCase()).toMatch(/lace|trim/);
+      expectLatexDressQuery(query);
     });
 
     it('does not reuse a pre-fix shopping cache entry (WARDROBE-308)', async () => {
       mockOwnedWish(
         dynamoWish({
-          name: 'Latex Dress',
+          name: LATEX_DRESS_NAME,
           category: 'DRESS',
         }),
       );
@@ -1178,9 +1177,7 @@ describe('shopping-links handler (WARDROBE-96)', () => {
         ttl: Math.floor(Date.now() / 1000) + 3600,
       };
       const deps = happyVendors();
-      deps.keywords.extract = jest.fn(async () => [
-        'burgundy latex mini dress black lace trim',
-      ]);
+      deps.keywords.extract = jest.fn(async () => [LATEX_DRESS_QUERY]);
       const result = asResult(
         await handleShoppingLinks(event({ path: 'wish' }), {
           ...deps,
@@ -1192,15 +1189,18 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       expect(bodyOf(result)).toEqual(
         expect.objectContaining({
           cached: false,
-          keywords: ['burgundy latex mini dress black lace trim'],
+          keywords: [LATEX_DRESS_QUERY],
         }),
       );
       expect(deps.keywords.extract).toHaveBeenCalled();
       expect(deps.serp.search).toHaveBeenCalled();
+      expectLatexDressQuery(
+        (deps.serp.search as jest.Mock).mock.calls[0][0].metadataQuery as string,
+      );
     });
 
     it('falls back to the wish title when cover analysis fails (WARDROBE-308)', async () => {
-      mockOwnedWish(dynamoWish({ name: 'Latex Dress', category: 'DRESS' }));
+      mockOwnedWish(dynamoWish({ name: LATEX_DRESS_NAME, category: 'DRESS' }));
       const logs: Array<Record<string, unknown>> = [];
       const consoleSpy = jest.spyOn(console, 'log').mockImplementation((line: string) => {
         logs.push(JSON.parse(line) as Record<string, unknown>);
@@ -1218,11 +1218,11 @@ describe('shopping-links handler (WARDROBE-96)', () => {
         expect(deps.keywords.extract).not.toHaveBeenCalled();
         expect(deps.serp.search).toHaveBeenCalledWith(
           expect.objectContaining({
-            metadataQuery: 'Latex Dress',
+            metadataQuery: LATEX_DRESS_NAME,
           }),
         );
-        expect(fallbackShoppingQuery(dynamoWish({ name: 'Latex Dress' }))).toBe(
-          'Latex Dress',
+        expect(fallbackShoppingQuery(dynamoWish({ name: LATEX_DRESS_NAME }))).toBe(
+          LATEX_DRESS_NAME,
         );
         const warn = logs.find(
           (entry) =>
