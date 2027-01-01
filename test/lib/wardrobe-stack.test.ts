@@ -7,6 +7,10 @@ import {
   BILLING_PLANS_THROTTLE_RATE_LIMIT,
   WardrobeStack,
 } from '../../lib/wardrobe-stack';
+import {
+  SHOPPING_LINKS_LAMBDA_TIMEOUT_SECONDS,
+  SHOPPING_LINKS_REQUEST_DEADLINE_MS,
+} from '../../src/functions/shopping-links/deadline';
 
 jest.setTimeout(180_000);
 
@@ -1123,7 +1127,12 @@ describe('WardrobeStack foundation (WARDROBE-4)', () => {
       (fn) => fn.Properties.Environment?.Variables?.OPENAI_SHOPPING_SECRET_ARN,
     );
     expect(shoppingFn).toBeDefined();
-    expect(shoppingFn?.Properties.Timeout).toBe(29);
+    expect(shoppingFn?.Properties.Timeout).toBe(
+      SHOPPING_LINKS_LAMBDA_TIMEOUT_SECONDS,
+    );
+    expect((shoppingFn?.Properties.Timeout ?? 0) * 1000).toBeGreaterThan(
+      SHOPPING_LINKS_REQUEST_DEADLINE_MS,
+    );
     expect(shoppingFn?.Properties.MemorySize).toBe(512);
     expect(shoppingFn?.Properties.Environment?.Variables).toEqual(
       expect.objectContaining({

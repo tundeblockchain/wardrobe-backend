@@ -436,6 +436,7 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       expect(deps.keywords.extract).toHaveBeenCalledWith({
         item: expect.objectContaining({ name: LATEX_DRESS_NAME }),
         image: expect.objectContaining({ contentType: 'image/jpeg' }),
+        timeoutMs: expect.any(Number),
       });
       const query = (deps.serp.search as jest.Mock).mock.calls[0][0]
         .metadataQuery as string;
@@ -1050,6 +1051,7 @@ describe('shopping-links handler (WARDROBE-96)', () => {
           itemId: WISH_ID,
         }),
         image: expect.objectContaining({ contentType: 'image/jpeg' }),
+        timeoutMs: expect.any(Number),
       });
     });
 
@@ -1200,6 +1202,7 @@ describe('shopping-links handler (WARDROBE-96)', () => {
           category: 'DRESS',
         }),
         image: expect.objectContaining({ contentType: 'image/jpeg' }),
+        timeoutMs: expect.any(Number),
       });
       const query = (deps.serp.search as jest.Mock).mock.calls[0][0]
         .metadataQuery as string;

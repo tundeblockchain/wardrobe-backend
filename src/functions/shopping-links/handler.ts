@@ -1,4 +1,8 @@
-import { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
+import {
+  APIGatewayProxyEventV2,
+  APIGatewayProxyResultV2,
+  Context,
+} from 'aws-lambda';
 import { getUserId } from '../../shared/auth';
 import { getOwnedItem, getOwnedWish, keys, queryByPk } from '../../shared/dynamodb';
 import { Errors } from '../../shared/errors';
@@ -9,6 +13,7 @@ import {
   ItemShoppingLinksResponse,
   WishShoppingLinksResponse,
 } from '../../shared/types';
+import { createShoppingLinksBudget } from './deadline';
 import {
   ShoppingLinksPipelineDeps,
   isUpstreamFailure,
@@ -29,14 +34,28 @@ export interface ShoppingLinksHandlerDeps extends ShoppingLinksPipelineDeps {}
  */
 export async function handler(
   event: APIGatewayProxyEventV2,
+  context?: Context,
 ): Promise<APIGatewayProxyResultV2> {
-  return handleShoppingLinks(event);
+  return handleShoppingLinks(event, {
+    remainingTimeInMillis: context
+      ? () => context.getRemainingTimeInMillis()
+      : undefined,
+  });
 }
 
 export async function handleShoppingLinks(
   event: APIGatewayProxyEventV2,
   deps: ShoppingLinksHandlerDeps = {},
 ): Promise<APIGatewayProxyResultV2> {
+  const resolvedDeps: ShoppingLinksHandlerDeps = {
+    ...deps,
+    budget:
+      deps.budget ??
+      createShoppingLinksBudget({
+        nowMs: deps.nowMs ?? Date.now,
+        remainingTimeInMillis: deps.remainingTimeInMillis,
+      }),
+  };
   try {
     const userId = getUserId(event);
     const method = event.requestContext.http.method;
@@ -46,13 +65,13 @@ export async function handleShoppingLinks(
 
     const key = routeKey(event);
     if (isWishShoppingRoute(key, event.rawPath)) {
-      return ok(await wishShoppingLinks(userId, event, deps));
+      return ok(await wishShoppingLinks(userId, event, resolvedDeps));
     }
     if (isItemShoppingRoute(key, event.rawPath)) {
-      return ok(await itemShoppingLinks(userId, event, deps));
+      return ok(await itemShoppingLinks(userId, event, resolvedDeps));
     }
     if (isHomeShoppingRoute(key, event.rawPath)) {
-      return ok(await homeShoppingLinks(userId, event, deps));
+      return ok(await homeShoppingLinks(userId, event, resolvedDeps));
     }
 
     throw Errors.validation(`Unsupported route: ${key}`);

@@ -20,6 +20,7 @@ import {
   genericModelIds,
 } from '../src/functions/ai-profiles/catalog';
 import { tryOnSecretName } from '../src/functions/ai-profiles/hooks';
+import { SHOPPING_LINKS_LAMBDA_TIMEOUT_SECONDS } from '../src/functions/shopping-links/deadline';
 import { ITEM_PROCESSING_MAX_RECEIVE_COUNT } from '../src/shared/types';
 import {
   addConversionEventSecrets,
@@ -448,11 +449,11 @@ export class WardrobeStack extends cdk.Stack {
         AI_RECOMMENDER_SECRET_ARN: aiRecommenderSecret.secretArn,
       },
     });
-    // WARDROBE-96 related shopping links. OpenAI vision + Bright Data SERP
-    // per item; API Gateway max is 30s so stay just under that.
+    // WARDROBE-96 related shopping links. Must stay above the 26s request
+    // deadline so stacked Lens + OpenAI + SERP cannot kill the Lambda.
     const shoppingLinksFn = this.lambda('ShoppingLinksFn', 'shopping-links', {
       ...commonLambdaProps,
-      timeout: cdk.Duration.seconds(29),
+      timeout: cdk.Duration.seconds(SHOPPING_LINKS_LAMBDA_TIMEOUT_SECONDS),
       memorySize: 512,
       environment: {
         ...commonLambdaProps.environment,

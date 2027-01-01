@@ -60,6 +60,7 @@ export interface ShoppingLensClient {
   searchByImage(input: {
     imageUrl: string;
     maxLinks: number;
+    timeoutMs?: number;
   }): Promise<LensSearchResult>;
 }
 
@@ -77,11 +78,12 @@ export function createBrightDataLensClient(
   options: BrightDataLensOptions = {},
 ): ShoppingLensClient {
   const fetchSecret = options.fetchSecret ?? loadBrightDataSecret;
-  const timeoutMs = readLensTimeoutMs();
+  const defaultTimeoutMs = readLensTimeoutMs();
   const httpPost = options.httpPost ?? defaultLensFetch;
 
   return {
     async searchByImage(input): Promise<LensSearchResult> {
+      const timeoutMs = input.timeoutMs ?? defaultTimeoutMs;
       const secret = await fetchSecret();
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -200,6 +202,9 @@ export function collectLensRows(
 ): Record<string, unknown>[] {
   const unwrapped = unwrapLensPayload(payload);
   if (Array.isArray(unwrapped)) {
+    // Bright Data sometimes unwraps to a bare row array with no products /
+    // visual_matches buckets. The same rows are then considered for both
+    // buckets; pickLensLinks still prefers mapped products first.
     return unwrapped.flatMap((entry) => {
       const rec = asRecord(entry);
       return rec ? [rec] : [];

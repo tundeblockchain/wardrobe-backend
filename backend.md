@@ -1304,7 +1304,7 @@ GET /wishlist/{wishId}/shopping-links
 GET /shopping-links?limit=5&linksPerItem=8
 ```
 
-Owner-only. Not entitlement-gated. See README “Related shopping links (WARDROBE-96 / WARDROBE-302)” for the Flutter WARDROBE-95 / WARDROBE-303 contract. Wish-scoped JSON matches the item-scoped object so the Flutter parser is reused. Shop the look tries Google Lens first (WARDROBE-309; existing SERP zone, `uploadbyurl` + `brd_lens=products`, then `visual_matches`, then the WARDROBE-308 keyword path). Bright Data keyword SERP request shape (WARDROBE-98): `POST /request` with `format: "json"` and Google Shopping `tbm=shop` + `brd_json=json`.
+Owner-only. Not entitlement-gated. See README “Related shopping links (WARDROBE-96 / WARDROBE-302)” for the Flutter WARDROBE-95 / WARDROBE-303 contract. Wish-scoped JSON matches the item-scoped object so the Flutter parser is reused. Shop the look tries Google Lens first (WARDROBE-309; existing SERP zone, `uploadbyurl` + `brd_lens=products`, then `visual_matches`, then the WARDROBE-308 keyword path). Each step is capped by a 26s request-wide deadline so stacked vendor timeouts cannot exceed the 29s Lambda. Bright Data keyword SERP request shape (WARDROBE-98): `POST /request` with `format: "json"` and Google Shopping `tbm=shop` + `brd_json=json`.
 
 ### Billing
 

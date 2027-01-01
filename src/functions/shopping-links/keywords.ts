@@ -44,6 +44,7 @@ export interface KeywordExtractor {
   extract(input: {
     item: DynamoItem;
     image?: ItemImageBytes;
+    timeoutMs?: number;
   }): Promise<string[]>;
 }
 
@@ -69,12 +70,14 @@ export function createOpenAiKeywordExtractor(
   options: OpenAiKeywordExtractorOptions = {},
 ): KeywordExtractor {
   const fetchSecret = options.fetchSecret ?? loadOpenAiShoppingSecret;
-  const timeoutMs = readOpenAiTimeoutMs();
-  const httpPost =
-    options.httpPost ?? timedFetch(timeoutMs, fetch, 'OpenAI shopping keywords');
+  const defaultTimeoutMs = readOpenAiTimeoutMs();
 
   return {
     async extract(input): Promise<string[]> {
+      const timeoutMs = input.timeoutMs ?? defaultTimeoutMs;
+      const httpPost =
+        options.httpPost ??
+        timedFetch(timeoutMs, fetch, 'OpenAI shopping keywords');
       const secret = await fetchSecret();
       let response: Awaited<ReturnType<FetchLike>>;
       try {

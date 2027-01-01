@@ -1,8 +1,23 @@
 import { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
-import { DynamoItem, ShoppingLinksItemResult } from '../../src/shared/types';
+import {
+  DynamoItem,
+  SHOPPING_UPSTREAM_WARNING_CODE,
+  ShoppingLinksItemResult,
+} from '../../src/shared/types';
 import { ShoppingCacheStore } from '../../src/functions/shopping-links/cache';
-import { KeywordExtractor } from '../../src/functions/shopping-links/keywords';
-import { ShoppingSerpClient } from '../../src/functions/shopping-links/serp';
+import {
+  SHOPPING_LINKS_DEADLINE_SAFETY_MS,
+  SHOPPING_LINKS_REQUEST_DEADLINE_MS,
+} from '../../src/functions/shopping-links/deadline';
+import {
+  DEFAULT_OPENAI_SHOPPING_TIMEOUT_MS,
+  KeywordExtractor,
+} from '../../src/functions/shopping-links/keywords';
+import {
+  DEFAULT_BRIGHT_DATA_ENDPOINT,
+  DEFAULT_BRIGHT_DATA_TIMEOUT_MS,
+  ShoppingSerpClient,
+} from '../../src/functions/shopping-links/serp';
 
 const mockSend = jest.fn();
 
@@ -66,7 +81,6 @@ import {
   mapLensToLinks,
   pickLensLinks,
 } from '../../src/functions/shopping-links/lens';
-import { DEFAULT_BRIGHT_DATA_ENDPOINT } from '../../src/functions/shopping-links/serp';
 
 const OWNER_ID = 'firebase-uid-owner';
 const WARDROBE_ID = 'wd_abc123xyz0';
@@ -567,6 +581,7 @@ describe('shopping-links Lens pipeline (WARDROBE-309)', () => {
       expect(lens.searchByImage).toHaveBeenCalledWith({
         imageUrl: PRESIGNED_URL,
         maxLinks: 8,
+        timeoutMs: expect.any(Number),
       });
       expect(deps.presignGet).toHaveBeenCalled();
       expect(
@@ -708,6 +723,91 @@ describe('shopping-links Lens pipeline (WARDROBE-309)', () => {
         lookupShoppingCacheKey(other, OWNER_ID),
       );
       expect(lookupShoppingCacheKey(source, OWNER_ID)).toMatch(/^[a-f0-9]{64}$/);
+    });
+
+    it('caps OpenAI and SERP at the time left after a Lens timeout', async () => {
+      mockOwned(path);
+      let now = 0;
+      let remainingAfterLens = 0;
+      let openaiTimeout: number | undefined;
+      let serpTimeout: number | undefined;
+      const lens: ShoppingLensClient = {
+        searchByImage: jest.fn(async (input) => {
+          now += input.timeoutMs ?? 0;
+          remainingAfterLens = SHOPPING_LINKS_REQUEST_DEADLINE_MS - now;
+          throw new Error(`Bright Data Lens timed out after ${input.timeoutMs}ms`);
+        }),
+      };
+      const keywords: KeywordExtractor = {
+        extract: jest.fn(async (input) => {
+          openaiTimeout = input.timeoutMs;
+          return ['black nike t-shirt'];
+        }),
+      };
+      const serp: ShoppingSerpClient = {
+        search: jest.fn(async (input) => {
+          serpTimeout = input.timeoutMs;
+          return [keywordLink()];
+        }),
+      };
+      const deps = {
+        ...vendors({ lens, keywords, serp }),
+        nowMs: () => now,
+      };
+      const result = asResult(await handleShoppingLinks(event(path), deps));
+
+      expect(result.statusCode).toBe(200);
+      const body = bodyOf(result) as ShoppingLinksItemResult;
+      expect(body.warning).toBeUndefined();
+      expect(body.links[0].title).toBe('Keyword tee');
+      expect(lens.searchByImage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          timeoutMs: expect.any(Number),
+        }),
+      );
+      const lensTimeout = (lens.searchByImage as jest.Mock).mock.calls[0][0]
+        .timeoutMs as number;
+      expect(lensTimeout).toBeLessThanOrEqual(DEFAULT_BRIGHT_DATA_LENS_TIMEOUT_MS);
+      expect(openaiTimeout).toEqual(expect.any(Number));
+      expect(serpTimeout).toEqual(expect.any(Number));
+      expect(openaiTimeout).toBeLessThanOrEqual(remainingAfterLens);
+      expect(serpTimeout).toBeLessThanOrEqual(remainingAfterLens);
+      expect(openaiTimeout).toBeLessThanOrEqual(DEFAULT_OPENAI_SHOPPING_TIMEOUT_MS);
+      expect(serpTimeout).toBeLessThanOrEqual(DEFAULT_BRIGHT_DATA_TIMEOUT_MS);
+      expect(openaiTimeout).toBeLessThanOrEqual(
+        remainingAfterLens - SHOPPING_LINKS_DEADLINE_SAFETY_MS,
+      );
+      expect(serpTimeout).toBeLessThanOrEqual(
+        remainingAfterLens - SHOPPING_LINKS_DEADLINE_SAFETY_MS,
+      );
+    });
+
+    it('returns the soft upstream warning when the request budget is exhausted', async () => {
+      mockOwned(path);
+      let now = 0;
+      const lens: ShoppingLensClient = {
+        searchByImage: jest.fn(async (input) => {
+          now = SHOPPING_LINKS_REQUEST_DEADLINE_MS;
+          throw new Error(`Bright Data Lens timed out after ${input.timeoutMs}ms`);
+        }),
+      };
+      const deps = {
+        ...vendors({ lens }),
+        nowMs: () => now,
+      };
+      const result = asResult(await handleShoppingLinks(event(path), deps));
+
+      expect(result.statusCode).toBe(200);
+      const body = bodyOf(result) as ShoppingLinksItemResult;
+      expect(body.cached).toBe(false);
+      expect(body.links).toEqual([]);
+      expect(body.warning).toEqual({
+        code: SHOPPING_UPSTREAM_WARNING_CODE,
+        message: 'Shopping links are temporarily unavailable.',
+      });
+      expect(deps.keywords.extract).not.toHaveBeenCalled();
+      expect(deps.serp.search).not.toHaveBeenCalled();
+      expect(deps.getImage).not.toHaveBeenCalled();
     });
   });
 });

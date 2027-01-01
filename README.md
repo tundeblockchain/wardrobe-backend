@@ -2149,7 +2149,8 @@ Never 5xx for upstream blips. Missing wardrobe/item/wish stays 404 (not a soft-f
 1. Cover photo is `imageKeys[0]` (WARDROBE-306), else legacy `originalKey`. Never the processed cut-out. No cover key skips Lens with no error.
 2. **Google Lens** (WARDROBE-309) via the existing Bright Data SERP zone/key: short-lived presigned S3 GET (a few minutes), URL-encoded in `https://lens.google.com/uploadbyurl?url=…&brd_json=1&brd_lens=products` with UK localisation (`gl=uk`, `hl=en`). Map `products` onto the Link DTO. If fewer than 3 usable products, use `visual_matches`. OpenAI is not called when Lens returns usable links. Timeout is 12s total; a timeout or error falls through.
 3. **Keyword fallback** (WARDROBE-308): OpenAI vision/chat on the cover + metadata, then Bright Data Google Shopping (`tbm=shop`, `brd_json=json`). Do not send `udm=28`. `format` must be `"json"`.
-4. Cache fingerprint includes the cover key and `SHOPPING_QUERY_VERSION` (`v4-lens`) so pre-Lens keyword rows are not reused.
+4. A **26s request-wide deadline** caps each step at `min(its own timeout, time remaining − a small safety margin)`, derived from Lambda remaining time when available. If the budget runs out before a step can usefully run, skip it and return the soft upstream warning — never a 5xx. `ShoppingLinksFn` stays at 29s, above that deadline.
+5. Cache fingerprint includes the cover key and `SHOPPING_QUERY_VERSION` (`v4-lens`) so pre-Lens keyword rows are not reused.
 
 Flutter never talks to OpenAI or Bright Data. The presigned cover URL is never logged (it carries a signature).
 
