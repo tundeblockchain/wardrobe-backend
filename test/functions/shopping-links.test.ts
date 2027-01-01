@@ -70,6 +70,7 @@ const WISH_ID = 'wish_abc123xyz0';
 /** WARDROBE-308 fixture: cover photo of a burgundy latex slip mini with a black lace hem. */
 const LATEX_DRESS_NAME = 'Latex Dress';
 const LATEX_DRESS_QUERY = 'burgundy latex slip mini dress black lace hem';
+const LATEX_DRESS_NOTES = 'burgundy latex slip mini with a black lace hem';
 
 function expectLatexDressQuery(query: string): void {
   const lower = query.toLowerCase();
@@ -78,6 +79,13 @@ function expectLatexDressQuery(query: string): void {
   expect(lower).toContain('mini');
   expect(lower).toMatch(/lace/);
   expect(lower).toMatch(/hem|trim/);
+}
+
+function expectLatexDressKeywords(keywords: string[]): void {
+  const joined = keywords.join(' ').toLowerCase();
+  expect(joined).toContain('latex');
+  expect(joined).toContain('burgundy');
+  expect(joined).toContain('mini');
 }
 
 interface Command {
@@ -463,13 +471,38 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       expect(dynamoEntitlement(OWNER_ID, 'FREE').tier).toBe('FREE');
     });
 
+    it('puts latex, burgundy and mini into Latex Dress keywords from stored attributes (WARDROBE-308)', async () => {
+      mockOwnedItem(
+        dynamoClothingItem(ITEM_ID, {
+          name: LATEX_DRESS_NAME,
+          category: 'DRESS',
+          colours: ['BURGUNDY'],
+          material: 'latex',
+          pattern: 'solid',
+          trim: 'black lace hem',
+          length: 'mini',
+          description: LATEX_DRESS_NOTES,
+        }),
+      );
+      const deps = happyVendors();
+      deps.keywords.extract = jest.fn(async () => ['dress']);
+      const result = asResult(await handleShoppingLinks(event(), deps));
+
+      expect(result.statusCode).toBe(200);
+      const body = bodyOf(result) as ShoppingLinksItemResult;
+      expectLatexDressKeywords(body.keywords);
+      const query = (deps.serp.search as jest.Mock).mock.calls[0][0]
+        .metadataQuery as string;
+      expectLatexDressQuery(query);
+    });
+
     it('does not reuse a pre-fix item cache entry (WARDROBE-308)', async () => {
       mockOwnedItem();
       const cached: ShoppingCacheEntry = {
         userId: OWNER_ID,
         itemId: ITEM_ID,
         wardrobeId: WARDROBE_ID,
-        cacheKey: 'pre-v2-cover-attrs',
+        cacheKey: 'pre-v3-metadata-attrs',
         keywords: ['dress'],
         links: [{ title: 'Beige midi', url: 'https://cached.example' }],
         createdAt: '2026-09-16T00:00:00.000Z',
@@ -976,7 +1009,7 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       expect(wishBody).toEqual({
         itemId: WISH_ID,
         wardrobeId: '',
-        keywords: ['black nike t-shirt'],
+        keywords: ['black nike t-shirt Navy zip hoodie', 'black nike t-shirt'],
         cached: false,
         links: [
           {
@@ -1092,7 +1125,7 @@ describe('shopping-links handler (WARDROBE-96)', () => {
         expect.objectContaining({
           itemId: WISH_ID,
           cached: false,
-          keywords: ['black nike t-shirt'],
+          keywords: ['black nike t-shirt Navy zip hoodie', 'black nike t-shirt'],
         }),
       );
       expect(deps.keywords.extract).toHaveBeenCalled();
@@ -1152,6 +1185,28 @@ describe('shopping-links handler (WARDROBE-96)', () => {
       expectLatexDressQuery(query);
     });
 
+    it('puts latex, burgundy and mini into Latex Dress keywords from wish notes (WARDROBE-308)', async () => {
+      mockOwnedWish(
+        dynamoWish({
+          name: LATEX_DRESS_NAME,
+          category: 'DRESS',
+          notes: LATEX_DRESS_NOTES,
+        }),
+      );
+      const deps = happyVendors();
+      deps.keywords.extract = jest.fn(async () => ['dress']);
+      const result = asResult(
+        await handleShoppingLinks(event({ path: 'wish' }), deps),
+      );
+
+      expect(result.statusCode).toBe(200);
+      const body = bodyOf(result) as ShoppingLinksItemResult;
+      expectLatexDressKeywords(body.keywords);
+      const query = (deps.serp.search as jest.Mock).mock.calls[0][0]
+        .metadataQuery as string;
+      expectLatexDressQuery(query);
+    });
+
     it('does not reuse a pre-fix shopping cache entry (WARDROBE-308)', async () => {
       mockOwnedWish(
         dynamoWish({
@@ -1164,7 +1219,7 @@ describe('shopping-links handler (WARDROBE-96)', () => {
         itemId: WISH_ID,
         wardrobeId: '',
         cacheId: shoppingCacheRowId(wishShoppingSource()),
-        cacheKey: 'pre-v2-cover-attrs',
+        cacheKey: 'pre-v3-metadata-attrs',
         keywords: ['dress'],
         links: [
           {

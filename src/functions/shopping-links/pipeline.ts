@@ -21,6 +21,7 @@ import {
   composeShoppingQuery,
   createOpenAiKeywordExtractor,
   fallbackShoppingQuery,
+  mergeQueryIntoKeywords,
   preferredItemImageKey,
 } from './keywords';
 import { upstreamFailureLogFields } from './http';
@@ -165,7 +166,8 @@ async function keywordsAndQueryFromCover(
   cover: CoverImageLoad,
   keywordsClient: KeywordExtractor,
 ): Promise<{ keywords: string[]; query: string }> {
-  const titleQuery = fallbackShoppingQuery(item);
+  const titleQuery =
+    composeShoppingQuery({}, item) || fallbackShoppingQuery(item);
 
   if (!cover.image) {
     return titleFallback(titleQuery);
@@ -187,7 +189,7 @@ async function keywordsAndQueryFromCover(
       );
       return titleFallback(titleQuery);
     }
-    return { keywords, query };
+    return { keywords: mergeQueryIntoKeywords(query, keywords), query };
   } catch (error) {
     logger.warn(
       'Shopping-links cover analysis failed; falling back to title query',

@@ -220,6 +220,80 @@ describe('item metadata + preferred image key', () => {
       }),
     );
   });
+
+  it('passes notes, description, material, pattern, trim and length to the extractor', () => {
+    const wish = itemMetadataForKeywords({
+      PK: 'USER#uid',
+      SK: 'WISH#wish_1',
+      entityType: 'WISH',
+      userId: 'uid',
+      wishId: 'wish_1',
+      itemId: 'wish_1',
+      wardrobeId: '',
+      name: 'Latex Dress',
+      category: 'DRESS',
+      notes: 'burgundy latex slip mini with a black lace hem',
+      createdAt: '2026-12-31T00:00:00.000Z',
+      updatedAt: '2026-12-31T00:00:00.000Z',
+    });
+    expect(wish).toEqual(
+      expect.objectContaining({
+        name: 'Latex Dress',
+        category: 'DRESS',
+        notes: 'burgundy latex slip mini with a black lace hem',
+      }),
+    );
+
+    expect(
+      itemMetadataForKeywords(
+        clothingItem({
+          name: 'Latex Dress',
+          category: 'DRESS',
+          colours: ['BURGUNDY'],
+          brand: undefined,
+          description: 'oxblood PU slip',
+          material: 'latex',
+          pattern: 'solid',
+          trim: 'black lace hem',
+          length: 'mini',
+        }),
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        name: 'Latex Dress',
+        colours: ['BURGUNDY'],
+        description: 'oxblood PU slip',
+        material: 'latex',
+        pattern: 'solid',
+        trim: 'black lace hem',
+        length: 'mini',
+      }),
+    );
+
+    expect(
+      itemMetadataForKeywords(
+        clothingItem({
+          material: undefined,
+          pattern: undefined,
+          trim: undefined,
+          length: undefined,
+          ai: {
+            detectedMaterial: 'silk',
+            detectedPattern: 'floral',
+            detectedTrim: 'bow',
+            detectedLength: 'midi',
+          },
+        }),
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        material: 'silk',
+        pattern: 'floral',
+        trim: 'bow',
+        length: 'midi',
+      }),
+    );
+  });
 });
 
 describe('composeShoppingQuery / fallbackShoppingQuery', () => {
@@ -265,10 +339,47 @@ describe('composeShoppingQuery / fallbackShoppingQuery', () => {
     expect(composeShoppingQuery({}, latexDress)).not.toBe('DRESS');
   });
 
-  it('includes the query version in the shopping cache key', () => {
-    const key = lookupShoppingCacheKey(clothingItem(), 'uid');
-    expect(SHOPPING_QUERY_VERSION).toBe('v2-cover-attrs');
-    expect(key).toMatch(/^[a-f0-9]{64}$/);
+  it('puts latex, burgundy and mini into Latex Dress keywords from stored attributes', () => {
+    const wishQuery = composeShoppingQuery(
+      {},
+      {
+        ...latexDress,
+        notes: 'burgundy latex slip mini with a black lace hem',
+      },
+      ['dress'],
+    );
+    expect(wishQuery.toLowerCase()).toContain('latex');
+    expect(wishQuery.toLowerCase()).toContain('burgundy');
+    expect(wishQuery.toLowerCase()).toContain('mini');
+
+    const itemQuery = composeShoppingQuery(
+      {},
+      clothingItem({
+        name: 'Latex Dress',
+        category: 'DRESS',
+        colours: ['BURGUNDY'],
+        material: 'latex',
+        pattern: 'solid',
+        trim: 'black lace hem',
+        length: 'mini',
+        description: 'burgundy latex slip mini',
+      }),
+      ['dress'],
+    );
+    expect(itemQuery.toLowerCase()).toContain('latex');
+    expect(itemQuery.toLowerCase()).toContain('burgundy');
+    expect(itemQuery.toLowerCase()).toContain('mini');
+  });
+
+  it('includes the bumped query version in the shopping cache key', () => {
+    const withoutNotes = lookupShoppingCacheKey(clothingItem(), 'uid');
+    const withNotes = lookupShoppingCacheKey(
+      clothingItem({ notes: 'burgundy latex mini' }),
+      'uid',
+    );
+    expect(SHOPPING_QUERY_VERSION).toBe('v3-metadata-attrs');
+    expect(withoutNotes).toMatch(/^[a-f0-9]{64}$/);
+    expect(withNotes).not.toBe(withoutNotes);
   });
 });
 
@@ -390,6 +501,60 @@ describe('createOpenAiKeywordExtractor', () => {
     expect(query.toLowerCase()).toContain('slip');
     expect(query.toLowerCase()).toContain('lace');
     expect(query.toLowerCase()).toContain('hem');
+    expect(keywords.join(' ').toLowerCase()).toContain('latex');
+    expect(keywords.join(' ').toLowerCase()).toContain('burgundy');
+    expect(keywords.join(' ').toLowerCase()).toContain('mini');
+  });
+
+  it('sends stored notes, material, pattern, trim and length in the OpenAI user payload', async () => {
+    const httpPost = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(openAiEnvelope({ keywords: ['dress'] })),
+    });
+    const extractor = createOpenAiKeywordExtractor({
+      fetchSecret: async () => ({
+        apiKey: 'sk-test',
+        model: 'gpt-4o-mini',
+        endpoint: DEFAULT_OPENAI_SHOPPING_ENDPOINT,
+      }),
+      httpPost,
+    });
+
+    await extractor.extract({
+      item: clothingItem({
+        name: 'Latex Dress',
+        category: 'DRESS',
+        colours: ['BURGUNDY'],
+        notes: 'burgundy latex slip mini with a black lace hem',
+        material: 'latex',
+        pattern: 'solid',
+        trim: 'black lace hem',
+        length: 'mini',
+        description: 'oxblood PU slip',
+      }),
+      image: { bytes: Buffer.from('jpeg'), contentType: 'image/jpeg' },
+    });
+
+    const [, init] = httpPost.mock.calls[0] as [string, { body?: string }];
+    const body = JSON.parse(init.body ?? '{}') as {
+      messages: Array<{ content: Array<{ type: string; text?: string }> }>;
+    };
+    const textPart = body.messages[1].content.find((part) => part.type === 'text');
+    const payload = JSON.parse(textPart?.text ?? '{}') as {
+      item: Record<string, unknown>;
+    };
+    expect(payload.item).toEqual(
+      expect.objectContaining({
+        notes: 'burgundy latex slip mini with a black lace hem',
+        description: 'oxblood PU slip',
+        material: 'latex',
+        pattern: 'solid',
+        trim: 'black lace hem',
+        length: 'mini',
+        colours: ['BURGUNDY'],
+      }),
+    );
   });
 
   it('uses metadata only when no image is provided', async () => {
