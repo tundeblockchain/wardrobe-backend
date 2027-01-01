@@ -1,4 +1,4 @@
-import { logger } from '../../shared/logger';
+import { storedReferencePhotoKeys } from '../../shared/reference-photos';
 import { getSecretString, parseJsonObjectOrString } from '../../shared/secrets';
 import { DynamoItem } from '../../shared/types';
 import {
@@ -16,6 +16,18 @@ export const DEFAULT_OPENAI_SHOPPING_MODEL = 'gpt-4.1-mini';
 export const DEFAULT_OPENAI_SHOPPING_TIMEOUT_MS = 15_000;
 export const MAX_SHOPPING_KEYWORDS = 8;
 export const MAX_SHOPPING_IMAGE_BYTES = 4 * 1024 * 1024;
+/** Bumped when the keyword metadata / query composition changes. */
+export const SHOPPING_QUERY_VERSION = 'v3-metadata-attrs';
+export const MAX_SHOPPING_QUERY_CHARS = 160;
+const MAX_SHOPPING_NOTES_CHARS = 1000;
+
+export interface ShoppingGarmentAttributes {
+  colour?: string;
+  material?: string;
+  garmentType?: string;
+  length?: string;
+  detail?: string;
+}
 
 export interface OpenAiShoppingSecret {
   apiKey: string;
@@ -41,12 +53,16 @@ export interface OpenAiKeywordExtractorOptions {
 }
 
 const SYSTEM_PROMPT = [
-  'You write Google Shopping search queries for a clothing item.',
-  'Use the photo (when present) plus the supplied metadata.',
-  'Return JSON only: {"keywords":["short search phrase", "..."]}',
+  'You write Google Shopping search queries for a clothing garment.',
+  'The cover photo is the source of truth.',
+  'Title, category, notes, description, and stored material, pattern, trim, and length are hints only.',
+  'Do not drop colour, material, length or silhouette, or a distinctive detail such as trim.',
+  'Do not replace a specific garment with a generic category word like dress or top.',
+  'Return JSON only: {"colour":"...","material":"...","garmentType":"...","length":"...","detail":"...","keywords":["full search phrase", "..."]}',
+  'colour, material, garmentType, length (or silhouette), and one distinctive detail are required when visible in the photo or present in the stored hints.',
   `Return 3 to ${MAX_SHOPPING_KEYWORDS} concise retail search phrases.`,
-  'Prefer brand + colour + garment type. No hashtags. No URLs.',
-  'Do not mention the user. Do not invent a price.',
+  'keywords[0] must include colour, material, garment type, length, and the distinctive detail.',
+  'No hashtags. No URLs. Do not mention the user. Do not invent a price.',
 ].join(' ');
 
 export function createOpenAiKeywordExtractor(
@@ -100,10 +116,13 @@ export function createOpenAiKeywordExtractor(
       }
 
       const keywords = keywordsFromOpenAiResponse(parsed);
-      if (keywords.length === 0) {
+      const attributes = garmentAttributesFromOpenAiResponse(parsed);
+      const query = composeShoppingQuery(attributes, input.item, keywords);
+      const merged = mergeQueryIntoKeywords(query, keywords);
+      if (merged.length === 0) {
         throw new Error('OpenAI shopping keywords response had no usable phrases');
       }
-      return keywords;
+      return merged;
     },
   };
 }
@@ -191,26 +210,201 @@ export function sanitizeKeywords(values: string[]): string[] {
   return keywords;
 }
 
+/** Keep the composed SERP query in `keywords[0]` even when it exceeds 80 chars. */
+export function mergeQueryIntoKeywords(
+  query: string,
+  keywords: string[],
+): string[] {
+  const phrase = query.replace(/\s+/g, ' ').trim().slice(0, MAX_SHOPPING_QUERY_CHARS);
+  const rest = sanitizeKeywords(keywords);
+  if (phrase.length < 2) {
+    return rest;
+  }
+  const key = phrase.toLowerCase();
+  if (rest.some((entry) => entry.toLowerCase() === key)) {
+    return rest;
+  }
+  return [phrase, ...rest].slice(0, MAX_SHOPPING_KEYWORDS);
+}
+
 export function itemMetadataForKeywords(item: DynamoItem): Record<string, unknown> {
   const ai = asAiMap(item.ai);
   const colours = stringList(item.colours) ?? stringList(ai?.detectedColours);
-  return {
+  const metadata: Record<string, unknown> = {
     name: typeof item.name === 'string' ? item.name : undefined,
     category: item.category ?? ai?.detectedCategory,
     subcategory: item.subcategory ?? ai?.detectedSubcategory,
     colours,
     brand: typeof item.brand === 'string' ? item.brand : undefined,
   };
+  const notes = optionalItemText(item.notes, MAX_SHOPPING_NOTES_CHARS);
+  const description = optionalItemText(item.description, MAX_SHOPPING_NOTES_CHARS);
+  const material =
+    optionalShortPhrase(item.material) ??
+    optionalShortPhrase(ai?.detectedMaterial) ??
+    optionalShortPhrase(ai?.material);
+  const pattern =
+    optionalShortPhrase(item.pattern) ??
+    optionalShortPhrase(ai?.detectedPattern) ??
+    optionalShortPhrase(ai?.pattern);
+  const trim =
+    optionalShortPhrase(item.trim) ??
+    optionalShortPhrase(ai?.detectedTrim) ??
+    optionalShortPhrase(ai?.trim);
+  const length =
+    optionalShortPhrase(item.length) ??
+    optionalShortPhrase(item.silhouette) ??
+    optionalShortPhrase(ai?.detectedLength) ??
+    optionalShortPhrase(ai?.length) ??
+    optionalShortPhrase(ai?.silhouette);
+
+  if (notes) {
+    metadata.notes = notes;
+  }
+  if (description) {
+    metadata.description = description;
+  }
+  if (material) {
+    metadata.material = material;
+  }
+  if (pattern) {
+    metadata.pattern = pattern;
+  }
+  if (trim) {
+    metadata.trim = trim;
+  }
+  if (length) {
+    metadata.length = length;
+  }
+  return metadata;
 }
 
+/**
+ * Cover garment photo for Shop the look (WARDROBE-306).
+ * `imageKeys[0]` when present, otherwise legacy `originalKey`.
+ * Never the processed cut-out, a try-on render, or a non-cover extra photo.
+ */
 export function preferredItemImageKey(item: DynamoItem): string | undefined {
-  if (typeof item.processedKey === 'string' && item.processedKey.trim()) {
-    return item.processedKey.trim();
+  const cover = storedReferencePhotoKeys(item)[0];
+  return cover || undefined;
+}
+
+export function garmentAttributesFromOpenAiResponse(
+  payload: unknown,
+): ShoppingGarmentAttributes {
+  const content = extractOpenAiMessageContent(payload);
+  let record = asObject(payload);
+  if (content !== undefined) {
+    try {
+      record = asObject(parseJsonContent(content)) ?? record;
+    } catch {
+      // Keep the envelope object; attributes may still sit on it.
+    }
   }
-  if (typeof item.originalKey === 'string' && item.originalKey.trim()) {
-    return item.originalKey.trim();
+  if (!record) {
+    return {};
   }
-  return undefined;
+
+  const colour = optionalPhrase(record, ['colour', 'color']);
+  const material = optionalPhrase(record, ['material']);
+  const garmentType = optionalPhrase(record, [
+    'garmentType',
+    'garment_type',
+    'type',
+  ]);
+  const length = optionalPhrase(record, ['length', 'silhouette']);
+  const detail = optionalPhrase(record, [
+    'detail',
+    'trim',
+    'distinctiveDetail',
+    'distinctive_detail',
+  ]);
+
+  const attributes: ShoppingGarmentAttributes = {};
+  if (colour) {
+    attributes.colour = colour;
+  }
+  if (material) {
+    attributes.material = material;
+  }
+  if (garmentType) {
+    attributes.garmentType = garmentType;
+  }
+  if (length) {
+    attributes.length = length;
+  }
+  if (detail) {
+    attributes.detail = detail;
+  }
+  return attributes;
+}
+
+/**
+ * SERP query from cover-photo attributes, then stored hints, then title.
+ * Category is not mixed in — a generic category word must not replace
+ * colour, material, length, or trim.
+ */
+export function composeShoppingQuery(
+  attributes: ShoppingGarmentAttributes,
+  item: DynamoItem,
+  keywords: string[] = [],
+): string {
+  const title = fallbackShoppingQuery(item);
+  const stored = storedShoppingHints(item);
+  const phrases = [
+    attributes.colour ?? stored.colour,
+    attributes.material ?? stored.material,
+    attributes.length ?? stored.length,
+    attributes.garmentType,
+    attributes.detail ?? stored.detail,
+    stored.pattern,
+    ...keywords,
+    title,
+    stored.notes,
+    stored.description,
+  ];
+  const composed = uniqueQueryTerms(phrases);
+  if (composed) {
+    return composed;
+  }
+  return title;
+}
+
+/** Title-only query used when cover analysis fails. Never category alone. */
+export function fallbackShoppingQuery(item: DynamoItem): string {
+  if (typeof item.name === 'string' && item.name.trim()) {
+    return item.name.replace(/\s+/g, ' ').trim();
+  }
+  if (typeof item.subcategory === 'string' && item.subcategory.trim()) {
+    return item.subcategory.replace(/\s+/g, ' ').trim();
+  }
+  return '';
+}
+
+export function uniqueQueryTerms(phrases: Array<string | undefined>): string {
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const phrase of phrases) {
+    if (!phrase) {
+      continue;
+    }
+    for (const token of phrase.replace(/\s+/g, ' ').trim().split(' ')) {
+      if (!token) {
+        continue;
+      }
+      const key = token.toLowerCase();
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      tokens.push(token);
+      const candidate = tokens.join(' ');
+      if (candidate.length >= MAX_SHOPPING_QUERY_CHARS) {
+        return candidate.slice(0, MAX_SHOPPING_QUERY_CHARS).trim();
+      }
+    }
+  }
+  return tokens.join(' ');
 }
 
 async function loadOpenAiShoppingSecret(): Promise<OpenAiShoppingSecret> {
@@ -227,7 +421,8 @@ function buildUserContent(
 ): string | Array<Record<string, unknown>> {
   const metadata = {
     item: itemMetadataForKeywords(item),
-    instruction: 'Produce Google Shopping search keywords for similar products.',
+    instruction:
+      'Describe the garment in the photo. Title, category, notes, description, material, pattern, trim, and length are hints only. Keep colour, material, length or silhouette, and a distinctive detail in the query.',
   };
   const text = JSON.stringify(metadata);
 
@@ -235,11 +430,7 @@ function buildUserContent(
     return text;
   }
   if (image.bytes.length > MAX_SHOPPING_IMAGE_BYTES) {
-    logger.warn('Shopping-links image exceeds OpenAI size cap; using metadata only', {
-      itemId: item.itemId,
-      bytes: image.bytes.length,
-    });
-    return text;
+    throw new Error('Shopping-links cover image exceeds OpenAI size cap');
   }
 
   const mime = resolveShoppingImageMimeType(image.bytes, image.contentType);
@@ -318,12 +509,81 @@ function asAiMap(value: unknown): Record<string, unknown> | undefined {
   return asObject(value);
 }
 
+function storedShoppingHints(item: DynamoItem): ShoppingGarmentAttributes & {
+  pattern?: string;
+  notes?: string;
+  description?: string;
+} {
+  const metadata = itemMetadataForKeywords(item);
+  const colour = firstColour(metadata.colours);
+  return {
+    colour,
+    material:
+      typeof metadata.material === 'string' ? metadata.material : undefined,
+    length: typeof metadata.length === 'string' ? metadata.length : undefined,
+    detail: typeof metadata.trim === 'string' ? metadata.trim : undefined,
+    pattern:
+      typeof metadata.pattern === 'string' ? metadata.pattern : undefined,
+    notes: typeof metadata.notes === 'string' ? metadata.notes : undefined,
+    description:
+      typeof metadata.description === 'string'
+        ? metadata.description
+        : undefined,
+  };
+}
+
+function firstColour(value: unknown): string | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+  return optionalShortPhrase(value[0]);
+}
+
+function optionalShortPhrase(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const phrase = value.replace(/\s+/g, ' ').trim();
+  if (phrase.length < 2 || phrase.length > 80) {
+    return undefined;
+  }
+  return phrase;
+}
+
+function optionalItemText(value: unknown, maxLen: number): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const phrase = value.replace(/\s+/g, ' ').trim();
+  if (phrase.length < 2) {
+    return undefined;
+  }
+  return phrase.length > maxLen ? phrase.slice(0, maxLen).trim() : phrase;
+}
+
 function stringList(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) {
     return undefined;
   }
   const items = value.map(String).filter((entry) => entry.trim());
   return items.length > 0 ? items : undefined;
+}
+
+function optionalPhrase(
+  record: Record<string, unknown>,
+  keysToTry: string[],
+): string | undefined {
+  for (const key of keysToTry) {
+    const value = record[key];
+    if (typeof value !== 'string') {
+      continue;
+    }
+    const phrase = value.replace(/\s+/g, ' ').trim();
+    if (phrase.length >= 2 && phrase.length <= 80) {
+      return phrase;
+    }
+  }
+  return undefined;
 }
 
 function resolveShoppingImageMimeType(

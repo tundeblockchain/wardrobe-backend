@@ -17,7 +17,11 @@ import {
 import {
   ItemImageBytes,
   KeywordExtractor,
+  MAX_SHOPPING_IMAGE_BYTES,
+  composeShoppingQuery,
   createOpenAiKeywordExtractor,
+  fallbackShoppingQuery,
+  mergeQueryIntoKeywords,
   preferredItemImageKey,
 } from './keywords';
 import { upstreamFailureLogFields } from './http';
@@ -97,10 +101,13 @@ export async function resolveItemShoppingLinks(
 
   try {
     const keywordsClient = deps.keywords ?? createOpenAiKeywordExtractor();
-    const image = await loadItemImage(item, deps.getImage);
-    const keywords = await keywordsClient.extract({ item, image });
+    const cover = await loadCoverImage(item, deps.getImage);
+    const { keywords, query } = await keywordsAndQueryFromCover(
+      item,
+      cover,
+      keywordsClient,
+    );
     const serp = deps.serp ?? createBrightDataSerpClient();
-    const query = buildShoppingQuery(keywords);
     const links = await serp.search({
       keywords,
       metadataQuery: query,
@@ -149,29 +156,111 @@ export function isUpstreamFailure(result: ShoppingLinksItemResult): boolean {
   );
 }
 
-async function loadItemImage(
+interface CoverImageLoad {
+  image?: ItemImageBytes;
+  failed: boolean;
+}
+
+async function keywordsAndQueryFromCover(
+  item: DynamoItem,
+  cover: CoverImageLoad,
+  keywordsClient: KeywordExtractor,
+): Promise<{ keywords: string[]; query: string }> {
+  const titleQuery =
+    composeShoppingQuery({}, item) || fallbackShoppingQuery(item);
+
+  if (!cover.image) {
+    return titleFallback(titleQuery);
+  }
+
+  try {
+    const keywords = await keywordsClient.extract({ item, image: cover.image });
+    const query = buildShoppingQuery(
+      keywords,
+      composeShoppingQuery({}, item, keywords.slice(0, 1)) || titleQuery,
+    );
+    if (!query) {
+      logger.warn(
+        'Shopping-links cover analysis produced an empty query; falling back to title query',
+        {
+          itemId: item.itemId,
+          reason: 'empty_cover_query',
+        },
+      );
+      return titleFallback(titleQuery);
+    }
+    return { keywords: mergeQueryIntoKeywords(query, keywords), query };
+  } catch (error) {
+    logger.warn(
+      'Shopping-links cover analysis failed; falling back to title query',
+      {
+        itemId: item.itemId,
+        reason: 'cover_analysis_failed',
+        error: error instanceof Error ? error.message : 'unknown',
+        ...upstreamFailureLogFields(error),
+      },
+    );
+    return titleFallback(titleQuery);
+  }
+}
+
+function titleFallback(titleQuery: string): { keywords: string[]; query: string } {
+  if (!titleQuery) {
+    throw new Error('Shopping query is empty');
+  }
+  return { keywords: [titleQuery], query: titleQuery };
+}
+
+async function loadCoverImage(
   item: DynamoItem,
   getImage?: (objectKey: string) => Promise<ItemImageBytes>,
-): Promise<ItemImageBytes | undefined> {
+): Promise<CoverImageLoad> {
   const objectKey = preferredItemImageKey(item);
   if (!objectKey) {
-    return undefined;
+    return { failed: false };
   }
   try {
     const loaded = getImage
       ? await getImage(objectKey)
       : await getObjectBytes(objectKey);
+    if (!loaded.bytes || loaded.bytes.length === 0) {
+      logger.warn(
+        'Shopping-links cover image unavailable; falling back to title query',
+        {
+          itemId: item.itemId,
+          reason: 'empty_cover_bytes',
+        },
+      );
+      return { failed: true };
+    }
+    if (loaded.bytes.length > MAX_SHOPPING_IMAGE_BYTES) {
+      logger.warn(
+        'Shopping-links cover image exceeds OpenAI size cap; falling back to title query',
+        {
+          itemId: item.itemId,
+          reason: 'cover_image_too_large',
+          bytes: loaded.bytes.length,
+        },
+      );
+      return { failed: true };
+    }
     return {
-      bytes: loaded.bytes,
-      contentType: loaded.contentType,
+      image: {
+        bytes: loaded.bytes,
+        contentType: loaded.contentType,
+      },
+      failed: false,
     };
   } catch (error) {
-    logger.warn('Shopping-links S3 image read failed; continuing with metadata', {
-      itemId: item.itemId,
-      objectKey,
-      error: error instanceof Error ? error.message : 'unknown',
-    });
-    return undefined;
+    logger.warn(
+      'Shopping-links cover image unavailable; falling back to title query',
+      {
+        itemId: item.itemId,
+        reason: 'cover_image_unavailable',
+        error: error instanceof Error ? error.message : 'unknown',
+      },
+    );
+    return { failed: true };
   }
 }
 

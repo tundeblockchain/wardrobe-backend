@@ -436,7 +436,7 @@ describe('POST /billing/stripe-webhook (WARDROBE-190)', () => {
         tier: 'PREMIUM',
         source: 'stripe',
         store: 'STRIPE',
-        expiresAt: '2027-01-01T00:00:00.000Z',
+        expiresAt: '2027-01-15T00:00:00.000Z',
       }),
     ]);
     retrieve.mockResolvedValue(

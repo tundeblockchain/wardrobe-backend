@@ -241,14 +241,19 @@ export function parseBrightDataSecret(
   return secret;
 }
 
+/**
+ * Prefer the composed cover-photo query (`metadataQuery`). Keywords are
+ * a fallback when composition produced nothing.
+ */
 export function buildShoppingQuery(
   keywords: string[],
   metadataQuery?: string,
 ): string {
-  const parts = [...keywords.map((word) => word.trim()), metadataQuery?.trim()].filter(
-    (value): value is string => Boolean(value),
-  );
-  return parts[0] ?? '';
+  const composed = metadataQuery?.trim();
+  if (composed) {
+    return composed;
+  }
+  return keywords.map((word) => word.trim()).find((value) => value.length > 0) ?? '';
 }
 
 export function buildGoogleShoppingUrl(
