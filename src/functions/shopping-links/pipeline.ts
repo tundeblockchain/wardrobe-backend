@@ -41,6 +41,17 @@ import {
   pickLensLinks,
 } from './lens';
 import {
+  DEFAULT_PREFERRED_STORE_DOMAINS,
+  MIN_PREFERRED_RESULTS,
+  PREFERRED_TOP_UP_COUNTRY,
+  PreferredStoresLoader,
+  buildPreferredSiteQuery,
+  countPreferredStores,
+  loadPreferredStoreDomains,
+  mergeShoppingLinks,
+  rankPreferredStores,
+} from './preferred-stores';
+import {
   DEFAULT_BRIGHT_DATA_TIMEOUT_MS,
   ShoppingSerpClient,
   brightDataFailureLogFields,
@@ -63,6 +74,9 @@ export interface ShoppingLinksPipelineDeps {
   nowMs?: () => number;
   remainingTimeInMillis?: () => number;
   budget?: ShoppingLinksBudget;
+  /** Injected preferred-store list (tests). Runtime loads from SSM once. */
+  preferredStores?: string[];
+  getPreferredStoresParameter?: PreferredStoresLoader['getParameter'];
 }
 
 export function resultFromCache(
@@ -119,7 +133,8 @@ export async function resolveItemShoppingLinks(
       nowMs: clock,
       remainingTimeInMillis: deps.remainingTimeInMillis,
     });
-  const lookupKey = lookupShoppingCacheKey(item, userId);
+  const preferredStores = await resolvePreferredStores(deps);
+  const lookupKey = lookupShoppingCacheKey(item, userId, preferredStores);
   const stored = await cache.read(userId, shoppingCacheRowId(item));
 
   if (isFreshShoppingCache(stored, lookupKey, nowMs)) {
@@ -129,17 +144,26 @@ export async function resolveItemShoppingLinks(
   try {
     const lensHit = await tryLensShoppingLinks(item, linksPerItem, deps, budget);
     if (lensHit) {
+      const links = await applyPreferredRanking(
+        item,
+        lensHit.links,
+        linksPerItem,
+        budget,
+        deps,
+        preferredStores,
+      );
       return cacheAndReturn(
         userId,
         item,
         {
           keywords: [],
           query: lensHit.source,
-          links: lensHit.links,
+          links,
           source: lensHit.source,
         },
         cache,
         nowMs,
+        lookupKey,
       );
     }
 
@@ -164,12 +188,21 @@ export async function resolveItemShoppingLinks(
       return warningResult(item, stored);
     }
     const serp = deps.serp ?? createBrightDataSerpClient();
-    const links = await serp.search({
+    const searched = await serp.search({
       keywords,
       metadataQuery: query,
       maxLinks: linksPerItem,
       timeoutMs: serpTimeout,
     });
+    const links = await applyPreferredRanking(
+      item,
+      searched,
+      linksPerItem,
+      budget,
+      deps,
+      preferredStores,
+      query,
+    );
 
     return cacheAndReturn(
       userId,
@@ -177,6 +210,7 @@ export async function resolveItemShoppingLinks(
       { keywords, query, links, source: 'keyword' },
       cache,
       nowMs,
+      lookupKey,
     );
   } catch (error) {
     logger.warn('Shopping-links upstream unavailable', {
@@ -263,12 +297,13 @@ async function cacheAndReturn(
   },
   cache: ShoppingCacheStore,
   nowMs: number,
+  cacheKey: string,
 ): Promise<ShoppingLinksItemResult> {
   await cache.write(
     newShoppingCacheEntry({
       userId,
       item,
-      cacheKey: lookupShoppingCacheKey(item, userId),
+      cacheKey,
       keywords: resolved.keywords,
       query: resolved.query,
       links: resolved.links,
@@ -404,6 +439,116 @@ async function loadCoverImage(
       },
     );
     return { failed: true };
+  }
+}
+
+async function applyPreferredRanking(
+  item: DynamoItem,
+  assembled: ShoppingLink[],
+  maxLinks: number,
+  budget: ShoppingLinksBudget,
+  deps: ShoppingLinksPipelineDeps,
+  preferredStores: string[],
+  keywordQuery?: string,
+): Promise<ShoppingLink[]> {
+  let links = rankPreferredStores(assembled, preferredStores);
+  links = await maybePreferredTopUp(
+    item,
+    links,
+    maxLinks,
+    budget,
+    deps,
+    preferredStores,
+    keywordQuery,
+  );
+  return links.slice(0, maxLinks);
+}
+
+async function maybePreferredTopUp(
+  item: DynamoItem,
+  ranked: ShoppingLink[],
+  maxLinks: number,
+  budget: ShoppingLinksBudget,
+  deps: ShoppingLinksPipelineDeps,
+  preferredStores: string[],
+  keywordQuery?: string,
+): Promise<ShoppingLink[]> {
+  if (
+    preferredStores.length === 0 ||
+    countPreferredStores(ranked, preferredStores) >= MIN_PREFERRED_RESULTS
+  ) {
+    return ranked;
+  }
+
+  const timeoutMs = budget.timeoutFor(DEFAULT_BRIGHT_DATA_TIMEOUT_MS);
+  if (timeoutMs === undefined) {
+    logger.warn(
+      'Shopping-links preferred top-up skipped; request budget exhausted',
+      {
+        itemId: item.itemId,
+        remainingMs: budget.remainingMs(),
+      },
+    );
+    return ranked;
+  }
+
+  const metadataQuery = metadataQueryForPreferredTopUp(item, keywordQuery);
+  if (!metadataQuery) {
+    return ranked;
+  }
+
+  const siteQuery = buildPreferredSiteQuery(metadataQuery, preferredStores);
+  if (!siteQuery) {
+    return ranked;
+  }
+
+  try {
+    const serp = deps.serp ?? createBrightDataSerpClient();
+    const extra = await serp.search({
+      keywords: [],
+      metadataQuery: siteQuery,
+      maxLinks,
+      timeoutMs,
+      country: PREFERRED_TOP_UP_COUNTRY,
+    });
+    return rankPreferredStores(
+      mergeShoppingLinks(ranked, extra),
+      preferredStores,
+    );
+  } catch (error) {
+    logger.warn('Shopping-links preferred top-up unavailable', {
+      itemId: item.itemId,
+      error: error instanceof Error ? error.message : 'unknown',
+      ...upstreamFailureLogFields(error),
+      ...brightDataFailureLogFields(error),
+    });
+    return ranked;
+  }
+}
+
+function metadataQueryForPreferredTopUp(
+  item: DynamoItem,
+  keywordQuery?: string,
+): string {
+  const reused = keywordQuery?.replace(/\s+/g, ' ').trim();
+  if (reused && !reused.startsWith('lens-')) {
+    return reused;
+  }
+  return composeShoppingQuery({}, item) || fallbackShoppingQuery(item);
+}
+
+async function resolvePreferredStores(
+  deps: ShoppingLinksPipelineDeps,
+): Promise<string[]> {
+  if (deps.preferredStores) {
+    return deps.preferredStores;
+  }
+  try {
+    return await loadPreferredStoreDomains({
+      getParameter: deps.getPreferredStoresParameter,
+    });
+  } catch {
+    return [...DEFAULT_PREFERRED_STORE_DOMAINS];
   }
 }
 

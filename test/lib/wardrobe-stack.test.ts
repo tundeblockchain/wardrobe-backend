@@ -1139,6 +1139,7 @@ describe('WardrobeStack foundation (WARDROBE-4)', () => {
         OPENAI_SHOPPING_SECRET_ARN: expect.anything(),
         BRIGHT_DATA_SECRET_ARN: expect.anything(),
         SHOPPING_LINKS_CACHE_TTL_SECONDS: '86400',
+        SHOPPING_PREFERRED_STORES_PARAM: '/wardrobe/dev/shopping-preferred-stores',
       }),
     );
     expect(shoppingFn?.Properties.Environment?.Variables).not.toHaveProperty(
@@ -1147,6 +1148,33 @@ describe('WardrobeStack foundation (WARDROBE-4)', () => {
     expect(shoppingFn?.Properties.Environment?.Variables).not.toHaveProperty(
       'BRIGHT_DATA_API_TOKEN',
     );
+
+    template.hasResourceProperties('AWS::SSM::Parameter', {
+      Name: '/wardrobe/dev/shopping-preferred-stores',
+      Type: 'String',
+      Value: Match.stringLikeRegexp('prettylittlething.com'),
+    });
+    template.hasOutput('ShoppingPreferredStoresParamName', {
+      Value: '/wardrobe/dev/shopping-preferred-stores',
+      Description: Match.stringLikeRegexp('preferred-store'),
+    });
+
+    const ssm = actionsFor('ssm:');
+    expect(ssm).toEqual(['ssm:GetParameter']);
+    const ssmStatements = policies
+      .filter((policy) => JSON.stringify(policy).includes('ShoppingLinksFn'))
+      .flatMap((policy) =>
+        policy.Properties.PolicyDocument.Statement.filter((statement) => {
+          const actions = statement.Action;
+          const list = Array.isArray(actions) ? actions : actions ? [actions] : [];
+          return list.includes('ssm:GetParameter');
+        }),
+      );
+    expect(ssmStatements).toHaveLength(1);
+    expect(JSON.stringify(ssmStatements[0])).toContain(
+      'parameter/wardrobe/dev/shopping-preferred-stores',
+    );
+    expect(JSON.stringify(ssmStatements[0])).not.toContain('/*');
 
     const synthesized = JSON.stringify(template.toJSON());
     expect(synthesized).not.toMatch(/sk-[A-Za-z0-9]{20,}/);

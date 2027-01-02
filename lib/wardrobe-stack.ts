@@ -12,6 +12,7 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
+import * as ssm from 'aws-cdk-lib/aws-ssm';
 import * as cr from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
 import * as path from 'path';
@@ -21,6 +22,12 @@ import {
 } from '../src/functions/ai-profiles/catalog';
 import { tryOnSecretName } from '../src/functions/ai-profiles/hooks';
 import { SHOPPING_LINKS_LAMBDA_TIMEOUT_SECONDS } from '../src/functions/shopping-links/deadline';
+import {
+  DEFAULT_PREFERRED_STORE_DOMAINS,
+  SHOPPING_PREFERRED_STORES_PARAM_ENV,
+  preferredStoresStringValue,
+  shoppingPreferredStoresParamName,
+} from '../src/functions/shopping-links/preferred-stores';
 import { ITEM_PROCESSING_MAX_RECEIVE_COUNT } from '../src/shared/types';
 import {
   addConversionEventSecrets,
@@ -449,6 +456,15 @@ export class WardrobeStack extends cdk.Stack {
         AI_RECOMMENDER_SECRET_ARN: aiRecommenderSecret.secretArn,
       },
     });
+    // WARDROBE-310 preferred-store list. Plain SSM String (not a secret).
+    new ssm.StringParameter(this, 'ShoppingPreferredStoresParam', {
+      parameterName: shoppingPreferredStoresParamName(stage),
+      description:
+        'Preferred shopping store domains for Shop the look ranking (WARDROBE-310). Comma-separated registrable domains. Not a secret.',
+      stringValue: preferredStoresStringValue(DEFAULT_PREFERRED_STORE_DOMAINS),
+      tier: ssm.ParameterTier.STANDARD,
+    });
+
     // WARDROBE-96 related shopping links. Must stay above the 26s request
     // deadline so stacked Lens + OpenAI + SERP cannot kill the Lambda.
     const shoppingLinksFn = this.lambda('ShoppingLinksFn', 'shopping-links', {
@@ -460,6 +476,8 @@ export class WardrobeStack extends cdk.Stack {
         OPENAI_SHOPPING_SECRET_ARN: openaiShoppingSecret.secretArn,
         BRIGHT_DATA_SECRET_ARN: brightDataSecret.secretArn,
         SHOPPING_LINKS_CACHE_TTL_SECONDS: '86400',
+        [SHOPPING_PREFERRED_STORES_PARAM_ENV]:
+          shoppingPreferredStoresParamName(stage),
       },
     });
     const uploadsFn = this.lambda('UploadsFn', 'uploads', commonLambdaProps);
@@ -578,6 +596,22 @@ export class WardrobeStack extends cdk.Stack {
     table.grant(shoppingLinksFn, 'dynamodb:GetItem', 'dynamodb:Query', 'dynamodb:PutItem');
     openaiShoppingSecret.grantRead(shoppingLinksFn);
     brightDataSecret.grantRead(shoppingLinksFn);
+    shoppingLinksFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'ShoppingPreferredStoresRead',
+        actions: ['ssm:GetParameter'],
+        resources: [
+          this.formatArn({
+            service: 'ssm',
+            resource: 'parameter',
+            resourceName: shoppingPreferredStoresParamName(stage).replace(
+              /^\//,
+              '',
+            ),
+          }),
+        ],
+      }),
+    );
     mediaBucket.grantRead(shoppingLinksFn);
     // Worker reads the item, updates processingStatus / AI metadata, and
     // writes an idempotent job-done event (WARDROBE-114). Query + Delete
@@ -1431,6 +1465,12 @@ export class WardrobeStack extends cdk.Stack {
       value: brightDataSecret.secretName,
       description:
         'Secrets Manager secret for Bright Data SERP credentials (placeholder until replaced)',
+    });
+
+    new cdk.CfnOutput(this, 'ShoppingPreferredStoresParamName', {
+      value: shoppingPreferredStoresParamName(stage),
+      description:
+        'SSM parameter for Shop the look preferred-store domains (WARDROBE-310). Not a secret.',
     });
 
     new cdk.CfnOutput(this, 'GenericModelCatalogIds', {

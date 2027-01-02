@@ -703,8 +703,8 @@ describe('shopping-links Lens pipeline (WARDROBE-309)', () => {
       }
     });
 
-    it('includes the cover key and v4-lens marker in the cache fingerprint', () => {
-      expect(SHOPPING_QUERY_VERSION).toBe('v4-lens');
+    it('includes the cover key and v5-preferred marker in the cache fingerprint', () => {
+      expect(SHOPPING_QUERY_VERSION).toBe('v5-preferred');
       const coverA = `users/${OWNER_ID}/uploads/cover-a.jpg`;
       const coverB = `users/${OWNER_ID}/uploads/cover-b.jpg`;
       const source =
