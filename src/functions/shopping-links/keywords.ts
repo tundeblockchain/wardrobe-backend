@@ -17,7 +17,7 @@ export const DEFAULT_OPENAI_SHOPPING_TIMEOUT_MS = 15_000;
 export const MAX_SHOPPING_KEYWORDS = 8;
 export const MAX_SHOPPING_IMAGE_BYTES = 4 * 1024 * 1024;
 /** Bumped when Shop the look search source or query composition changes. */
-export const SHOPPING_QUERY_VERSION = 'v4-lens';
+export const SHOPPING_QUERY_VERSION = 'v5-preferred';
 export const MAX_SHOPPING_QUERY_CHARS = 160;
 const MAX_SHOPPING_NOTES_CHARS = 1000;
 

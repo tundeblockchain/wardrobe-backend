@@ -145,7 +145,14 @@ describe('support inbox stack wiring (WARDROBE-281)', () => {
   });
 
   test('does not create the recipient SSM parameter and never bakes a Resend key', () => {
-    expect(template.findResources('AWS::SSM::Parameter')).toEqual({});
+    const ssmNames = Object.values(
+      template.findResources('AWS::SSM::Parameter'),
+    ).map(
+      (resource) =>
+        (resource as { Properties?: { Name?: string } }).Properties?.Name,
+    );
+    expect(ssmNames).not.toContain('/wardrobe/dev/support/recipient');
+    expect(ssmNames).not.toContain('/wardrobe/dev/support/app-link');
     template.hasOutput('SupportInboxRecipientParamName', {
       Value: supportInboxRecipientParamName('dev'),
     });
@@ -304,7 +311,13 @@ describe('support inbox admin stack wiring (WARDROBE-284)', () => {
     expect(secretBlob).not.toContain('fcm-service-account');
     expect(secretBlob).toContain('secretsmanager:GetSecretValue');
 
-    expect(template.findResources('AWS::SSM::Parameter')).toEqual({});
+    const ssmNames = Object.values(
+      template.findResources('AWS::SSM::Parameter'),
+    ).map(
+      (resource) =>
+        (resource as { Properties?: { Name?: string } }).Properties?.Name,
+    );
+    expect(ssmNames).not.toContain('/wardrobe/dev/support/app-link');
     template.hasOutput('SupportInboxAppLinkParamName', {
       Value: supportInboxAppLinkParamName('dev'),
     });

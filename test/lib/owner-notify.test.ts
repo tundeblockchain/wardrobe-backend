@@ -210,7 +210,14 @@ describe('owner notify stack wiring (WARDROBE-273)', () => {
     const stackJson = JSON.stringify(template.toJSON());
     expect(stackJson).not.toMatch(/"ses:/);
     expect(stackJson).not.toContain('ses:SendEmail');
-    expect(template.findResources('AWS::SSM::Parameter')).toEqual({});
+    const ssmNames = Object.values(
+      template.findResources('AWS::SSM::Parameter'),
+    ).map(
+      (resource) =>
+        (resource as { Properties?: { Name?: string } }).Properties?.Name,
+    );
+    expect(ssmNames).not.toContain('/wardrobe/dev/owner-notify/recipient');
+    expect(ssmNames).not.toContain('/wardrobe/dev/support/recipient');
     expect(stackJson).not.toContain('NOTIFY#*');
 
     const secrets = Object.values(

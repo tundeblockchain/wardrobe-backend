@@ -14,6 +14,10 @@ import {
   preferredItemImageKey,
 } from './keywords';
 import { ShoppingLinksSource } from './lens';
+import {
+  DEFAULT_PREFERRED_STORE_DOMAINS,
+  preferredStoresFingerprint,
+} from './preferred-stores';
 
 export { SHOPPING_QUERY_VERSION };
 
@@ -72,11 +76,15 @@ export function buildShoppingCacheKey(input: {
   keywords?: string[];
   query?: string;
   item?: DynamoItem;
+  preferredStores?: readonly string[];
 }): string {
   const metadata = input.item ? itemMetadataForKeywords(input.item) : {};
   const keywords = (input.keywords ?? []).map((word) => word.trim().toLowerCase()).sort();
+  const preferred =
+    input.preferredStores ?? DEFAULT_PREFERRED_STORE_DOMAINS;
   const parts = [
     SHOPPING_QUERY_VERSION,
+    preferredStoresFingerprint(preferred),
     input.userId,
     input.itemId,
     input.imageKey ?? '',
@@ -93,12 +101,17 @@ export function buildShoppingCacheKey(input: {
   return createHash('sha256').update(parts.join('\0')).digest('hex');
 }
 
-export function lookupShoppingCacheKey(item: DynamoItem, userId: string): string {
+export function lookupShoppingCacheKey(
+  item: DynamoItem,
+  userId: string,
+  preferredStores: readonly string[] = DEFAULT_PREFERRED_STORE_DOMAINS,
+): string {
   return buildShoppingCacheKey({
     userId,
     itemId: String(item.itemId),
     imageKey: preferredItemImageKey(item),
     item,
+    preferredStores,
   });
 }
 

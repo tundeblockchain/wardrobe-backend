@@ -262,6 +262,34 @@ describe('createBrightDataSerpClient (WARDROBE-98)', () => {
     expect(posted.url).not.toContain('udm=28');
   });
 
+  it('overrides gl when country is passed (preferred-store top-up)', async () => {
+    const httpPost = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify(shoppingJson()),
+    });
+
+    const client = createBrightDataSerpClient({
+      fetchSecret: async () => SECRET,
+      httpPost,
+    });
+
+    await client.search({
+      keywords: [],
+      metadataQuery: 'burgundy mini dress site:asos.com OR site:next.co.uk',
+      maxLinks: 8,
+      country: 'uk',
+    });
+
+    const posted = JSON.parse(
+      (httpPost.mock.calls[0] as [string, { body?: string }])[1].body ?? '{}',
+    ) as { url: string; country: string };
+    expect(posted.country).toBe('uk');
+    expect(posted.url).toContain('gl=uk');
+    expect(posted.url).toContain('site%3Aasos.com');
+  });
+
   it('throws BrightDataSerpError with status, content-type, and truncated body on HTML', async () => {
     const html = `<!DOCTYPE html><html><body>${'captcha-page '.repeat(80)}</body></html>`;
     const httpPost = jest.fn().mockResolvedValue({

@@ -37,6 +37,8 @@ export interface ShoppingSerpClient {
     metadataQuery?: string;
     maxLinks: number;
     timeoutMs?: number;
+    /** Override Bright Data / Google `gl` (preferred-store top-up uses `uk`). */
+    country?: string;
   }): Promise<ShoppingLink[]>;
 }
 
@@ -112,8 +114,10 @@ export function createBrightDataSerpClient(
         throw new BrightDataSerpError('Bright Data SERP query is empty');
       }
 
-      const targetUrl = buildGoogleShoppingUrl(query, secret);
-      const body = buildBrightDataRequestBody(secret, targetUrl);
+      const country = (input.country ?? secret.country).toLowerCase();
+      const targeting = { ...secret, country };
+      const targetUrl = buildGoogleShoppingUrl(query, targeting);
+      const body = buildBrightDataRequestBody(targeting, targetUrl);
 
       let response: Awaited<ReturnType<FetchLike>>;
       try {
