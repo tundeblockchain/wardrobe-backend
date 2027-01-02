@@ -2219,7 +2219,7 @@ On upstream failure CloudWatch logs `status`, `contentType`, and a truncated `bo
 
 Do **not** put these keys in the Flutter app.
 
-**Preferred stores** (WARDROBE-310) — SSM String `/wardrobe/{stage}/shopping-preferred-stores` (not a secret). CDK creates it with the default UK/fast-fashion domains. The Lambda reads it once per cold start (`SHOPPING_PREFERRED_STORES_PARAM`); a failed or malformed read uses the built-in defaults and never 5xxs. Operators can edit the comma-separated list in Parameter Store without a code change. IAM is `ssm:GetParameter` on that one parameter only.
+**Preferred stores** (WARDROBE-310) — SSM String `/wardrobe/{stage}/shopping-preferred-stores` (not a secret). CDK creates it with the default UK/fast-fashion domains. The Lambda reads it once per cold start (`SHOPPING_PREFERRED_STORES_PARAM`); a failed or malformed read uses the built-in defaults and never 5xxs. That fallback is cached for the rest of the Lambda instance (until the next cold start). Operators can edit the comma-separated list in Parameter Store without a code change; a stack deploy overwrites the live value only when the CDK default list itself changes. IAM is `ssm:GetParameter` on that one parameter only.
 
 #### Cache (MVP)
 

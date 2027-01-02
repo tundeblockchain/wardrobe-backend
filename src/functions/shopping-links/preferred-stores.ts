@@ -78,7 +78,8 @@ export interface PreferredStoresLoader {
 
 /**
  * Load the preferred-store list once per cold start. SSM failures and
- * malformed values fall back to {@link DEFAULT_PREFERRED_STORE_DOMAINS}.
+ * malformed values fall back to {@link DEFAULT_PREFERRED_STORE_DOMAINS}
+ * and stay cached for this Lambda instance until the next cold start.
  */
 export async function loadPreferredStoreDomains(
   options: PreferredStoresLoader = {},

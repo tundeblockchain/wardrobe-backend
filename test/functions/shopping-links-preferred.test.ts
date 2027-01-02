@@ -760,5 +760,48 @@ describe('shopping-links preferred pipeline (WARDROBE-310)', () => {
         }
       }
     });
+
+    it('hits cache on a second call when the preferred list is not the defaults', async () => {
+      mockOwned(path);
+      const customStores = ['example-boutique.test'];
+      const lens: ShoppingLensClient = {
+        searchByImage: jest.fn(async () => ({
+          products: [
+            link('Nike 1', 'https://www.nike.com/a', 'Nike'),
+            link('Nike 2', 'https://www.nike.com/b', 'Nike'),
+            link('ASOS 1', 'https://www.asos.com/a', 'ASOS'),
+          ],
+          visualMatches: [],
+        })),
+      };
+      const serp: ShoppingSerpClient = {
+        search: jest.fn(async () => [
+          link('Boutique 1', 'https://example-boutique.test/p1', 'Boutique'),
+        ]),
+      };
+      const deps = vendors({
+        lens,
+        serp,
+        preferredStores: customStores,
+      });
+
+      const first = asResult(await handleShoppingLinks(event(path), deps));
+      expect(first.statusCode).toBe(200);
+      const firstBody = bodyOf(first) as ShoppingLinksItemResult;
+      expect(firstBody.cached).toBe(false);
+      expect(firstBody.links.length).toBeGreaterThan(0);
+      const lensCalls = (lens.searchByImage as jest.Mock).mock.calls.length;
+      const serpCalls = (serp.search as jest.Mock).mock.calls.length;
+      expect(lensCalls).toBe(1);
+
+      const second = asResult(await handleShoppingLinks(event(path), deps));
+      expect(second.statusCode).toBe(200);
+      const secondBody = bodyOf(second) as ShoppingLinksItemResult;
+      expect(secondBody.cached).toBe(true);
+      expect(secondBody.links).toEqual(firstBody.links);
+      expect(lens.searchByImage).toHaveBeenCalledTimes(lensCalls);
+      expect(serp.search).toHaveBeenCalledTimes(serpCalls);
+      expect(deps.keywords.extract).not.toHaveBeenCalled();
+    });
   });
 });

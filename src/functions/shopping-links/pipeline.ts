@@ -163,6 +163,7 @@ export async function resolveItemShoppingLinks(
         },
         cache,
         nowMs,
+        lookupKey,
       );
     }
 
@@ -209,6 +210,7 @@ export async function resolveItemShoppingLinks(
       { keywords, query, links, source: 'keyword' },
       cache,
       nowMs,
+      lookupKey,
     );
   } catch (error) {
     logger.warn('Shopping-links upstream unavailable', {
@@ -295,12 +297,13 @@ async function cacheAndReturn(
   },
   cache: ShoppingCacheStore,
   nowMs: number,
+  cacheKey: string,
 ): Promise<ShoppingLinksItemResult> {
   await cache.write(
     newShoppingCacheEntry({
       userId,
       item,
-      cacheKey: lookupShoppingCacheKey(item, userId),
+      cacheKey,
       keywords: resolved.keywords,
       query: resolved.query,
       links: resolved.links,
